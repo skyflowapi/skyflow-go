@@ -205,8 +205,8 @@ func (insertApi *InsertApi) Post(ctx context.Context, token string) (common.Resp
 	err2 = json.Unmarshal(data, &result)
 	if insertApi.Options.ContinueOnError {
 		if err2 != nil {
-			logger.Error(fmt.Sprintf(messages.SERVER_ERROR, insertTag, common.AppendRequestId(string(data), requestId)))
-			return nil, errors.NewSkyflowError(errors.ErrorCodesEnum(errors.SdkErrorCode), fmt.Sprintf(messages.UNKNOWN_ERROR, insertTag, common.AppendRequestId(string(data), requestId)))
+			logger.Error(common.AppendRequestId(fmt.Sprintf(common.UNPARSABLE_RESPONSE, insertTag, res.StatusCode), requestId))
+			return nil, errors.NewSkyflowError(errors.ErrorCodesEnum(errors.SdkErrorCode), common.AppendRequestId(fmt.Sprintf(common.UNPARSABLE_RESPONSE, insertTag, res.StatusCode), requestId))
 		}
 		response, Partial := insertApi.buildResponseWithContinueOnErr((result["responses"]).([]interface{}), insertRecord, requestId)
 		if Partial {
@@ -219,8 +219,8 @@ func (insertApi *InsertApi) Post(ctx context.Context, token string) (common.Resp
 		return response, nil
 	} else {
 		if err2 != nil {
-			logger.Error(fmt.Sprintf(messages.SERVER_ERROR, insertTag, common.AppendRequestId(string(data), requestId)))
-			return nil, errors.NewSkyflowError(errors.ErrorCodesEnum(errors.SdkErrorCode), fmt.Sprintf(messages.UNKNOWN_ERROR, insertTag, common.AppendRequestId(string(data), requestId)))
+			logger.Error(common.AppendRequestId(fmt.Sprintf(common.UNPARSABLE_RESPONSE, insertTag, res.StatusCode), requestId))
+			return nil, errors.NewSkyflowError(errors.ErrorCodesEnum(errors.SdkErrorCode), common.AppendRequestId(fmt.Sprintf(common.UNPARSABLE_RESPONSE, insertTag, res.StatusCode), requestId))
 		} else if result["error"] != nil {
 			var generatedError = (result["error"]).(map[string]interface{})
 			logger.Error(fmt.Sprintf(messages.SERVER_ERROR, insertTag, common.AppendRequestId(generatedError["message"].(string), requestId)))
