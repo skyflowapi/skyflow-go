@@ -97,7 +97,7 @@ func (detokenize *DetokenizeApi) sendRequest(ctx context.Context, records common
 			go func( responseChannel chan map[string]interface{}) {
 				var detokenizeParameters []map[string]interface{}
 				for i := 0; i < len(records.Records); i++ {
-					logger.Info(fmt.Sprintf(messages.DETOKENIZING_RECORDS, detokenizeTag, records.Records[i].Token))
+					logger.Info(fmt.Sprintf(common.DETOKENIZING_RECORD, detokenizeTag, i))
 					singleRecord := records.Records[i]
 					var detokenizeParameter = make(map[string]interface{})
 					detokenizeParameter["token"] = singleRecord.Token
@@ -155,7 +155,7 @@ func (detokenize *DetokenizeApi) sendRequest(ctx context.Context, records common
 						var error = make(map[string]interface{})
 						var errorObj = make(map[string]interface{})
 						errorObj["code"] = "500"
-						errorObj["description"] = fmt.Sprintf(messages.UNKNOWN_ERROR, detokenizeTag, common.AppendRequestId(string(data), requestId))
+						errorObj["description"] = common.AppendRequestId(fmt.Sprintf(common.UNPARSABLE_RESPONSE, detokenizeTag, res.StatusCode), requestId)
 						error["error"] = errorObj
 						responseChannel <- error
 					} else {
@@ -196,7 +196,7 @@ func (detokenize *DetokenizeApi) sendRequest(ctx context.Context, records common
 			}
 	} else {
 		for i := 0; i < len(records.Records); i++ {
-			logger.Info(fmt.Sprintf(messages.DETOKENIZING_RECORDS, detokenizeTag, records.Records[i].Token))
+			logger.Info(fmt.Sprintf(common.DETOKENIZING_RECORD, detokenizeTag, i))
 			go func(i int, responseChannel chan map[string]interface{}) {
 				singleRecord := records.Records[i]
 				var detokenizeParameter = make(map[string]interface{})
@@ -237,7 +237,7 @@ func (detokenize *DetokenizeApi) sendRequest(ctx context.Context, records common
 						requestId = res.Header.Get("x-request-id")
 					}
 					if err != nil {
-						logger.Error(fmt.Sprintf(messages.DETOKENIZING_FAILED, detokenizeTag, common.AppendRequestId(singleRecord.Token, requestId)))
+						logger.Error(common.AppendRequestId(fmt.Sprintf(common.DETOKENIZE_RECORD_FAILED, detokenizeTag, i), requestId))
 						var error = make(map[string]interface{})
 						var errorObj = make(map[string]interface{})
 						errorObj["code"] = "500"
@@ -252,18 +252,18 @@ func (detokenize *DetokenizeApi) sendRequest(ctx context.Context, records common
 					var result map[string]interface{}
 					err = json.Unmarshal(data, &result)
 					if err != nil {
-						logger.Error(fmt.Sprintf(messages.DETOKENIZING_FAILED, detokenizeTag, common.AppendRequestId(singleRecord.Token, requestId)))
+						logger.Error(common.AppendRequestId(fmt.Sprintf(common.DETOKENIZE_RECORD_FAILED, detokenizeTag, i), requestId))
 						var error = make(map[string]interface{})
 						var errorObj = make(map[string]interface{})
 						errorObj["code"] = "500"
-						errorObj["description"] = fmt.Sprintf(messages.UNKNOWN_ERROR, detokenizeTag, common.AppendRequestId(string(data), requestId))
+						errorObj["description"] = common.AppendRequestId(fmt.Sprintf(common.UNPARSABLE_RESPONSE, detokenizeTag, res.StatusCode), requestId)
 						error["error"] = errorObj
 						error["token"] = singleRecord.Token
 						responseChannel <- error
 					} else {
 						errorResult := result["error"]
 						if errorResult != nil {
-							logger.Error(fmt.Sprintf(messages.DETOKENIZING_FAILED, detokenizeTag, common.AppendRequestId(singleRecord.Token, requestId)))
+							logger.Error(common.AppendRequestId(fmt.Sprintf(common.DETOKENIZE_RECORD_FAILED, detokenizeTag, i), requestId))
 							var generatedError = (errorResult).(map[string]interface{})
 							var error = make(map[string]interface{})
 							var errorObj = make(map[string]interface{})
@@ -273,7 +273,7 @@ func (detokenize *DetokenizeApi) sendRequest(ctx context.Context, records common
 							error["token"] = singleRecord.Token
 							responseChannel <- error
 						} else {
-							logger.Info(fmt.Sprintf(messages.DETOKENIZING_SUCCESS, detokenizeTag, singleRecord.Token))
+							logger.Info(common.AppendRequestId(fmt.Sprintf(common.DETOKENIZE_RECORD_SUCCESS, detokenizeTag, i), requestId))
 							var generatedResult = (result["records"]).([]interface{})
 							var record = (generatedResult[0]).(map[string]interface{})
 							delete(record, "valueType")
