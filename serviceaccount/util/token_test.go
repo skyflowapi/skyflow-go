@@ -4,6 +4,7 @@
 package util
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -61,16 +62,18 @@ func setUpGenerateBearerTokenTests() []generateBearerTokenTest {
 
 func setUpGenerateBearerTokenFromCredsTests() []generateBearerTokenFromCredsTest {
 
-	pvtKey := os.Getenv("VALID_CREDS_PVT_KEY")
+	// The key may hold real line breaks or "\n" escapes depending on how
+	// the environment was written; PEM decoding needs real line breaks.
+	pvtKey := strings.ReplaceAll(os.Getenv("VALID_CREDS_PVT_KEY"), `\n`, "\n")
 	invalidKeyType := strings.Replace(pvtKey, "PRIVATE KEY", "PUBLIC KEY", 2)
 
-	invalidPvtKeyCreds := fmt.Sprintf("{\"privateKey\" : \"%s\"}", "invalidKey")
-	invalidKeyTypeCreds := fmt.Sprintf("{\"privateKey\" : \"%s\"}", invalidKeyType)
-	invalidClientIdCreds := fmt.Sprintf("{\"privateKey\" : \"%s\"}", pvtKey)
-	invalidKeyIdCreds := fmt.Sprintf("{\"privateKey\" : \"%s\", \"clientID\": \"cId\"}", pvtKey)
-	invalidtokenURICreds := fmt.Sprintf("{\"privateKey\" : \"%s\", \"clientID\": \"cId\", \"keyID\": \"kId\"}", pvtKey)
-	invalidCreds := fmt.Sprintf("{\"privateKey\" : \"%s\", \"clientID\": \"cId\", \"keyID\": \"kId\", \"tokenURI\": \"tokenURI\" }", pvtKey)
-	invalidCreds2 := fmt.Sprintf("{\"privateKey\" : \"%s\", \"clientID\": \"cId\", \"keyID\": \"kId\", \"tokenURI\": \"https://manage.skyflowapis.com/v1/auth/sa/oauth/token\" }", pvtKey)
+	invalidPvtKeyCreds := credsJSON(map[string]string{"privateKey": "invalidKey"})
+	invalidKeyTypeCreds := credsJSON(map[string]string{"privateKey": invalidKeyType})
+	invalidClientIdCreds := credsJSON(map[string]string{"privateKey": pvtKey})
+	invalidKeyIdCreds := credsJSON(map[string]string{"privateKey": pvtKey, "clientID": "cId"})
+	invalidtokenURICreds := credsJSON(map[string]string{"privateKey": pvtKey, "clientID": "cId", "keyID": "kId"})
+	invalidCreds := credsJSON(map[string]string{"privateKey": pvtKey, "clientID": "cId", "keyID": "kId", "tokenURI": "tokenURI"})
+	invalidCreds2 := credsJSON(map[string]string{"privateKey": pvtKey, "clientID": "cId", "keyID": "kId", "tokenURI": "https://manage.skyflowapis.com/v1/auth/sa/oauth/token"})
 	generateBearerTokenFromCredsTests := []generateBearerTokenFromCredsTest{
 		{"", "credentials string is not a valid json string format"},
 		{"{}", "Unable to read privateKey"},
@@ -84,6 +87,16 @@ func setUpGenerateBearerTokenFromCredsTests() []generateBearerTokenFromCredsTest
 	}
 
 	return generateBearerTokenFromCredsTests
+}
+
+// credsJSON marshals fields so that any value, including a multi-line
+// private key, is escaped correctly.
+func credsJSON(fields map[string]string) string {
+	b, err := json.Marshal(fields)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
 }
 
 func setUpIsValidTests() []isValidTokenTest {
