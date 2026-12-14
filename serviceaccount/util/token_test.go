@@ -4,7 +4,11 @@
 package util
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -62,9 +66,7 @@ func setUpGenerateBearerTokenTests() []generateBearerTokenTest {
 
 func setUpGenerateBearerTokenFromCredsTests() []generateBearerTokenFromCredsTest {
 
-	// The key may hold real line breaks or "\n" escapes depending on how
-	// the environment was written; PEM decoding needs real line breaks.
-	pvtKey := strings.ReplaceAll(os.Getenv("VALID_CREDS_PVT_KEY"), `\n`, "\n")
+	pvtKey := generatePrivateKeyPEM()
 	invalidKeyType := strings.Replace(pvtKey, "PRIVATE KEY", "PUBLIC KEY", 2)
 
 	invalidPvtKeyCreds := credsJSON(map[string]string{"privateKey": "invalidKey"})
@@ -87,6 +89,20 @@ func setUpGenerateBearerTokenFromCredsTests() []generateBearerTokenFromCredsTest
 	}
 
 	return generateBearerTokenFromCredsTests
+}
+
+// generatePrivateKeyPEM returns a throwaway PKCS#8 RSA key. These cases only
+// need a well-formed key, not one registered with Skyflow.
+func generatePrivateKeyPEM() string {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		panic(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 }
 
 // credsJSON marshals fields so that any value, including a multi-line
