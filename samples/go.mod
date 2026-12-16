@@ -1,6 +1,6 @@
 module github.com/skyflowapi/skyflow-go/samples
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/skyflowapi/skyflow-go v1.0.0 // indirect
