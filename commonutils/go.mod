@@ -1,6 +1,6 @@
 module github.com/skyflowapi/skyflow-go/commonutils
 
-go 1.26.11
+go 1.26.12
 
 require github.com/sirupsen/logrus v1.8.1
 
