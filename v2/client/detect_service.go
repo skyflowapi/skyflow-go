@@ -84,7 +84,7 @@ func (d *detectService) CheckGuardrails(ctx context.Context, request common.Chec
 
 // detectSettings are the client-level settings every vault's Detect calls fall back to.
 func (s *Skyflow) detectSettings() vaultclient.ClientSettings {
-	return vaultclient.ClientSettings{Credentials: s.credentials, Headers: s.customHeaders}
+	return vaultclient.ClientSettings{Credentials: s.credentials, Headers: s.customHeaders, HttpConfig: helpers.CommonHttpConfig(s.httpConfig)}
 }
 
 // syncDetect pushes client-level settings to every vault. A change of client credentials
@@ -97,7 +97,7 @@ func (s *Skyflow) syncDetect() {
 }
 
 // updateDetect merges the fields UpdateVaultConfig changes into the vault's Detect config.
-// Only the fields set on updated change, except Env.
+// Only the fields set on updated change, except Env. A timeout left at zero keeps its value.
 func (s *Skyflow) updateDetect(service *detectService, updated common.VaultConfig) {
 	config := service.base.Config()
 	credentialsChanged := !isCredentialsEmpty(updated.Credentials)
@@ -114,5 +114,17 @@ func (s *Skyflow) updateDetect(service *detectService, updated common.VaultConfi
 	}
 	// Env is always applied: its zero value is PROD, so an update that omits it resets it.
 	config.Env = updated.Env
+	if updated.Timeout != 0 {
+		config.Timeout = updated.Timeout
+	}
+	if updated.ConnectTimeout != 0 {
+		config.ConnectTimeout = updated.ConnectTimeout
+	}
+	if updated.ReadTimeout != 0 {
+		config.ReadTimeout = updated.ReadTimeout
+	}
+	if updated.WriteTimeout != 0 {
+		config.WriteTimeout = updated.WriteTimeout
+	}
 	service.base.SetConfig(config, credentialsChanged)
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -47,7 +48,7 @@ func newFakeFlowService() *fakeFlowService {
 		putCalls:  map[string]int{},
 		calls:     map[string]int{},
 	}
-	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -402,6 +403,33 @@ var _ = Describe("VaultController API calls", func() {
 			Column: "resume", FileName: "resume.pdf", UploadStatus: fvcommon.UploadStatusFailed, Error: "PUT failed: 503",
 		}))
 		Expect(resp.Records[0].Error).To(Equal("1 of 1 files were not uploaded. See each column for details."))
+	})
+
+	It("doesn't send a file to a signed URL that isn't https", func() {
+		var puts int32
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&puts, 1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		DeferCleanup(plain.Close)
+		fake.respond("/v2/files/upload", http.StatusOK, `{"records":[
+			{"skyflowID":"id1","tableName":"docs","httpCode":200,"data":{
+			"a":"`+plain.URL+`/signed/a?signature=secret","b":"`+fake.server.URL+`/signed/b"}}]}`)
+		resp, err := v.UploadFiles(ctx, fvcommon.UploadFilesRequest{Records: []fvcommon.UploadFilesRequestRecord{
+			{TableName: "docs", Columns: []fvcommon.UploadFilesRequestColumn{
+				{Column: "a", Base64: "cGRm", FileName: "a.pdf"},
+				{Column: "b", Base64: "cGRm", FileName: "b.pdf"},
+			}},
+		}}, fvcommon.UploadFilesOptions{})
+		Expect(err).To(BeNil())
+		Expect(atomic.LoadInt32(&puts)).To(BeZero())
+		Expect(resp.Records[0].Columns[0]).To(Equal(fvcommon.UploadFilesColumnResult{
+			Column: "a", FileName: "a.pdf", UploadStatus: fvcommon.UploadStatusFailed, Error: "PUT failed: the signed URL is not an https URL",
+		}))
+		// The other column's https URL is still used.
+		Expect(resp.Records[0].Columns[1].UploadStatus).To(Equal(fvcommon.UploadStatusUploaded))
+		Expect(fake.puts["/signed/b"]).To(Equal("pdf"))
+		Expect(resp.Records[0].Error).To(Equal("1 of 2 files were not uploaded. See each column for details."))
 	})
 
 	It("uploads one *os.File used by two columns in full to both", func() {

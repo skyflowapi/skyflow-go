@@ -64,6 +64,7 @@ The Skyflow Go SDK is designed to help with integrating Skyflow into a go backen
   - [Connection management](#connection-management)
   - [Credential management](#credential-management)
   - [Log level management](#log-level-management)
+  - [Timeouts](#timeouts)
 - [Authentication & authorization](#authentication--authorization)
   - [Types of credentials](#types-of-credentials)
   - [Generate bearer tokens for authentication & authorization](#generate-bearer-tokens-for-authentication--authorization)
@@ -2417,6 +2418,8 @@ Sample response:
 
 After the Skyflow client is initialized, you can add, update, retrieve, and remove vault and connection configurations at runtime without recreating the client.
 
+A client, and the vault, connection and Detect services it returns, can be used from several goroutines at once, also while configurations or credentials are being updated.
+
 ### Vault management
 
 | Method | Description |
@@ -2424,7 +2427,7 @@ After the Skyflow client is initialized, you can add, update, retrieve, and remo
 | `AddVaultConfig(config VaultConfig)` | Add a new vault after initialization |
 | `RemoveVaultConfig(vaultId string)` | Remove a vault by ID |
 | `UpdateVaultConfig(config VaultConfig)` | Update an existing vault configuration |
-| `GetVaultConfig(vaultId string)` | Retrieve a vault configuration by ID |
+| `GetVaultConfig(vaultId string)` | Retrieve a copy of a vault configuration by ID. Changing the copy doesn't change the client; use `UpdateVaultConfig` |
 
 ```go
 import (
@@ -2473,8 +2476,8 @@ if err := skyflowClient.RemoveVaultConfig("<VAULT_ID>"); err != nil {
 |--------|-------------|
 | `AddConnectionConfig(config ConnectionConfig)` | Add a new connection after initialization |
 | `RemoveConnectionConfig(connId string)` | Remove a connection by ID |
-| `UpdateConnectionConfig(config ConnectionConfig)` | Update an existing connection configuration |
-| `GetConnectionConfig(connId string)` | Retrieve a connection configuration by ID |
+| `UpdateConnectionConfig(config ConnectionConfig)` | Update the credentials or URL of an existing connection. Fields the update leaves empty keep their current values |
+| `GetConnectionConfig(connId string)` | Retrieve a copy of a connection configuration by ID. Changing the copy doesn't change the client; use `UpdateConnectionConfig` |
 
 ### Credential management
 
@@ -2501,6 +2504,42 @@ skyflowClient.UpdateLogLevel(logger.INFO)
 level := skyflowClient.GetLoglevel()
 fmt.Println("Current log level:", *level)
 ```
+
+### Timeouts
+
+Every vault, Detect and connection call is bounded by a timeout. By default, a call that hasn't finished after 60 seconds fails. Set your own timeouts for the whole client with `client.WithHttpConfig`, or for one vault on its `VaultConfig`. A timeout set on a vault wins over the client's for that vault's calls, and a timeout left at zero falls back to the next level.
+
+| Field | Bounds |
+|-------|--------|
+| `Timeout` | The whole call. Detect calls are retried, and the retries count against it. Default 60 seconds. |
+| `ConnectTimeout` | Opening a connection, per attempt. No default. |
+| `ReadTimeout` | The wait for the server to start responding once the request is sent, per attempt. No default. |
+| `WriteTimeout` | Each write of the request to the connection, per attempt. No default. |
+
+```go
+import (
+  "time"
+
+  "github.com/skyflowapi/skyflow-go/v2/client"
+  "github.com/skyflowapi/skyflow-go/v2/utils/common"
+)
+
+skyflowClient, err := client.NewSkyflow(
+  client.WithVaults(common.VaultConfig{
+    VaultId:   "<VAULT_ID>",
+    ClusterId: "<CLUSTER_ID>",
+    Env:       common.PROD,
+    Timeout:   2 * time.Minute, // this vault's calls, e.g. large file uploads
+  }),
+  client.WithCredentials(common.Credentials{ApiKey: "<API_KEY>"}),
+  client.WithHttpConfig(common.HttpConfig{
+    Timeout:        30 * time.Second, // every other call
+    ConnectTimeout: 5 * time.Second,
+  }),
+)
+```
+
+Connection calls use the client's `HttpConfig`. A negative timeout is rejected with a `SkyflowError`. `UpdateVaultConfig` changes only the timeouts the update sets. Vault and connection calls are not retried.
 
 ---
 

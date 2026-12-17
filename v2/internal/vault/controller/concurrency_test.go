@@ -1,0 +1,247 @@
+package controller_test
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	. "github.com/skyflowapi/skyflow-go/v2/internal/vault/controller"
+	. "github.com/skyflowapi/skyflow-go/v2/utils/common"
+	skyflowError "github.com/skyflowapi/skyflow-go/v2/utils/error"
+)
+
+// echoServer answers a query with the x-request-id the call was sent with, so a test can
+// tell whether each call went out with its own headers.
+func echoServer() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"records":[{"fields":{"echo":%q}}]}`, r.Header.Get("x-request-id"))
+	}))
+}
+
+// slowServer answers after delay, or as soon as the caller gives up. Tests give it a
+// delay far longer than their bound, so only the timeout under test can end a call in time.
+func slowServer(delay time.Duration) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The server only notices that the caller hung up once the body has been read.
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-time.After(delay):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"records":[]}`))
+		case <-r.Context().Done():
+		}
+	}))
+}
+
+var _ = Describe("VaultController shared by concurrent calls", func() {
+	var original func(*VaultController, map[CustomHeaderKey]string) *skyflowError.SkyflowError
+	query := QueryRequest{Query: "SELECT * FROM persons"}
+
+	BeforeEach(func() {
+		original = CreateRequestClientFunc
+		CreateRequestClientFunc = CreateRequestClient
+	})
+	AfterEach(func() {
+		CreateRequestClientFunc = original
+	})
+
+	It("sends each call with its own headers while the config is updated", func() {
+		server := echoServer()
+		defer server.Close()
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
+
+		const calls = 40
+		var wg sync.WaitGroup
+		for i := 0; i < calls; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer GinkgoRecover()
+				defer wg.Done()
+				id := fmt.Sprintf("call-%d", i)
+				res, err := vault.Query(context.Background(), query, QueryOptions{CustomHeaders: map[CustomHeaderKey]string{RequestIdHeader: id}})
+				Expect(err).To(BeNil())
+				Expect(res.Fields).To(HaveLen(1))
+				Expect(res.Fields[0]["echo"]).To(Equal(id))
+			}(i)
+		}
+		for i := 0; i < calls; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				vault.SetCommonCredentials(&Credentials{ApiKey: "sky-token"})
+				vault.ApplyConfigUpdate(VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}})
+			}()
+		}
+		wg.Wait()
+	})
+
+	It("drops the cached token when the credentials change", func() {
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID"}, Token: "old", ApiKey: "old-key"}
+		vault.SetCommonCredentials(&Credentials{ApiKey: "new"})
+		Expect(vault.Token).To(BeEmpty())
+		Expect(vault.ApiKey).To(BeEmpty())
+		Expect(vault.CommonCreds.ApiKey).To(Equal("new"))
+
+		vault.Token, vault.ApiKey = "old", "old-key"
+		vault.ApplyConfigUpdate(VaultConfig{VaultId: "vaultID", Credentials: Credentials{ApiKey: "vault-key"}})
+		Expect(vault.Token).To(BeEmpty())
+		Expect(vault.ApiKey).To(BeEmpty())
+		Expect(vault.Config.Credentials.ApiKey).To(Equal("vault-key"))
+	})
+
+	It("applies only the fields an update sets, except Env", func() {
+		vault := &VaultController{Config: &VaultConfig{
+			VaultId: "vaultID", ClusterId: "c1", BaseVaultUrl: "https://one.example.com", Env: SANDBOX,
+			Credentials: Credentials{ApiKey: "key"}, Timeout: time.Second, ConnectTimeout: 2 * time.Second,
+			ReadTimeout: 3 * time.Second, WriteTimeout: 4 * time.Second,
+		}, Token: "kept"}
+
+		vault.ApplyConfigUpdate(VaultConfig{VaultId: "vaultID", Timeout: 5 * time.Second, WriteTimeout: 6 * time.Second})
+		Expect(*vault.Config).To(Equal(VaultConfig{
+			VaultId: "vaultID", ClusterId: "c1", BaseVaultUrl: "https://one.example.com", Env: PROD,
+			Credentials: Credentials{ApiKey: "key"}, Timeout: 5 * time.Second, ConnectTimeout: 2 * time.Second,
+			ReadTimeout: 3 * time.Second, WriteTimeout: 6 * time.Second,
+		}))
+		Expect(vault.Token).To(Equal("kept"))
+
+		vault.ApplyConfigUpdate(VaultConfig{VaultId: "vaultID", ConnectTimeout: 7 * time.Second, ReadTimeout: 8 * time.Second, ClusterId: "c2"})
+		Expect(vault.Config.ClusterId).To(Equal("c2"))
+		Expect(vault.Config.BaseVaultUrl).To(BeEmpty())
+		Expect(vault.Config.ConnectTimeout).To(Equal(7 * time.Second))
+		Expect(vault.Config.ReadTimeout).To(Equal(8 * time.Second))
+
+		vault.ApplyConfigUpdate(VaultConfig{VaultId: "vaultID", BaseVaultURL: "https://two.example.com"}) //nolint:staticcheck // the deprecated field is still honoured
+		Expect(vault.Config.BaseVaultURL).To(Equal("https://two.example.com"))                            //nolint:staticcheck // the deprecated field is still honoured
+		Expect(vault.Config.BaseVaultUrl).To(BeEmpty())
+	})
+
+	Describe("timeouts", func() {
+		var server *httptest.Server
+		BeforeEach(func() {
+			server = slowServer(time.Minute)
+		})
+		AfterEach(func() {
+			server.Close()
+		})
+
+		run := func(vault *VaultController) (time.Duration, *skyflowError.SkyflowError) {
+			start := time.Now()
+			_, err := vault.Query(context.Background(), query, QueryOptions{})
+			return time.Since(start), err
+		}
+
+		It("bounds a call with the vault's Timeout", func() {
+			elapsed, err := run(&VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}, Timeout: 50 * time.Millisecond}})
+			Expect(err).ToNot(BeNil())
+			Expect(elapsed).To(BeNumerically("<", 10*time.Second))
+		})
+
+		It("falls back to the client's HttpConfig", func() {
+			elapsed, err := run(&VaultController{
+				Config:     &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}},
+				HttpConfig: HttpConfig{Timeout: 50 * time.Millisecond},
+			})
+			Expect(err).ToNot(BeNil())
+			Expect(elapsed).To(BeNumerically("<", 10*time.Second))
+		})
+
+		It("prefers the vault's Timeout to the client's", func() {
+			elapsed, err := run(&VaultController{
+				Config:     &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}, Timeout: 50 * time.Millisecond},
+				HttpConfig: HttpConfig{Timeout: time.Minute},
+			})
+			Expect(err).ToNot(BeNil())
+			Expect(elapsed).To(BeNumerically("<", 10*time.Second))
+		})
+	})
+})
+
+var _ = Describe("ConnectionController shared by concurrent calls", func() {
+	var original func(*ConnectionController) *skyflowError.SkyflowError
+	request := InvokeConnectionRequest{Method: POST, Body: map[string]interface{}{"data": "test"}}
+
+	BeforeEach(func() {
+		original = SetBearerTokenForConnectionControllerFunc
+		SetBearerTokenForConnectionControllerFunc = func(v *ConnectionController) *skyflowError.SkyflowError {
+			v.Token = "token"
+			return nil
+		}
+	})
+	AfterEach(func() {
+		SetBearerTokenForConnectionControllerFunc = original
+	})
+
+	It("reads the token and URL safely while the config is updated", func() {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer server.Close()
+		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL + "/a"}}
+
+		var wg sync.WaitGroup
+		for i := 0; i < 20; i++ {
+			wg.Add(2)
+			go func() {
+				defer GinkgoRecover()
+				defer wg.Done()
+				_, err := connection.Invoke(context.Background(), request)
+				Expect(err).To(BeNil())
+			}()
+			go func() {
+				defer wg.Done()
+				connection.SetCommonCredentials(&Credentials{ApiKey: "sky-token"})
+				connection.ApplyConfigUpdate(ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL + "/b", Credentials: Credentials{Token: "t"}})
+			}()
+		}
+		wg.Wait()
+		Expect(connection.Config.ConnectionUrl).To(Equal(server.URL + "/b"))
+	})
+
+	It("sends the API key when one is set, else the token", func() {
+		var got string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = r.Header.Get("x-skyflow-authorization")
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer server.Close()
+		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL}, ApiKey: "key"}
+		_, err := connection.Invoke(context.Background(), request)
+		Expect(err).To(BeNil())
+		Expect(got).To(Equal("key"))
+
+		connection.ApiKey = ""
+		_, err = connection.Invoke(context.Background(), request)
+		Expect(err).To(BeNil())
+		Expect(got).To(Equal("token"))
+	})
+
+	It("keeps the URL and credentials an update leaves unset", func() {
+		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: "https://one.example.com", Credentials: Credentials{ApiKey: "key"}}, Token: "kept"}
+		connection.ApplyConfigUpdate(ConnectionConfig{ConnectionId: "conn"})
+		Expect(connection.Config.ConnectionUrl).To(Equal("https://one.example.com"))
+		Expect(connection.Config.Credentials.ApiKey).To(Equal("key"))
+		Expect(connection.Token).To(Equal("kept"))
+	})
+
+	It("bounds a call with the client's Timeout", func() {
+		server := slowServer(time.Minute)
+		defer server.Close()
+		connection := &ConnectionController{
+			Config:     &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL},
+			HttpConfig: HttpConfig{Timeout: 50 * time.Millisecond},
+		}
+		start := time.Now()
+		_, err := connection.Invoke(context.Background(), request)
+		Expect(err).ToNot(BeNil())
+		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
+	})
+})

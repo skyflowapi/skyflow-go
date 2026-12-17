@@ -12,9 +12,11 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/skyflowapi/skyflow-go/common/vaultclient"
 	constants "github.com/skyflowapi/skyflow-go/v2/internal/constants"
+	"github.com/skyflowapi/skyflow-go/v2/internal/helpers"
 	"github.com/skyflowapi/skyflow-go/v2/internal/validation"
 	"github.com/skyflowapi/skyflow-go/v2/serviceaccount"
 	"github.com/skyflowapi/skyflow-go/v2/utils/common"
@@ -35,6 +37,51 @@ type ConnectionController struct {
 	Loglevel    *logger.LogLevel
 	Token       string
 	ApiKey      string
+	// HttpConfig holds the client-level timeouts for connection calls.
+	HttpConfig common.HttpConfig
+	// mu guards the token, the credentials and the config: concurrent calls share the
+	// controller, and the client updates it in place.
+	mu sync.Mutex
+}
+
+// prepare authenticates one call and returns its authorization header value and the
+// connection URL, read together so a concurrent update can't mix two configs.
+func (v *ConnectionController) prepare() (string, string, *errors.SkyflowError) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := SetBearerTokenForConnectionControllerFunc(v); err != nil {
+		return "", "", err
+	}
+	authorization := v.Token
+	if v.ApiKey != "" {
+		authorization = v.ApiKey
+	}
+	return authorization, v.Config.ConnectionUrl, nil
+}
+
+// SetCommonCredentials replaces the client-level credentials and drops the cached token,
+// so the next call authenticates with them.
+func (v *ConnectionController) SetCommonCredentials(credentials *common.Credentials) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.CommonCreds = credentials
+	v.Token = ""
+	v.ApiKey = ""
+}
+
+// ApplyConfigUpdate merges an update into the connection config: new credentials, which
+// drop the cached token, and a new URL. Fields left unset keep their values.
+func (v *ConnectionController) ApplyConfigUpdate(updated common.ConnectionConfig) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !isCredentialsEmpty(updated.Credentials) {
+		v.Config.Credentials = updated.Credentials
+		v.Token = ""
+		v.ApiKey = ""
+	}
+	if updated.ConnectionUrl != "" {
+		v.Config.ConnectionUrl = updated.ConnectionUrl
+	}
 }
 
 var SetBearerTokenForConnectionControllerFunc = setBearerTokenForConnectionController
@@ -87,14 +134,14 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 	if er != nil {
 		return nil, er
 	}
-	err := SetBearerTokenForConnectionControllerFunc(v)
+	authorization, connectionUrl, err := v.prepare()
 	if err != nil {
 		return nil, err
 	}
 
 	// Step 2: Build Request URL
 	requestUrl := buildRequestURL(
-		v.Config.ConnectionUrl,
+		connectionUrl,
 		request.PathParams,
 	)
 
@@ -117,10 +164,10 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 	}
 
 	// Step 5: Set Headers
-	setHeaders(requestBody, *v, request)
+	setHeaders(requestBody, authorization, request)
 
 	// Step 6: Send Request
-	res, requestId, invokeErr := sendRequest(requestBody)
+	res, requestId, invokeErr := sendRequest(helpers.NewHTTPClient(common.HttpConfig{}, v.HttpConfig), requestBody)
 	if invokeErr != nil {
 		logger.Error(logs.INVOKE_CONNECTION_REQUEST_REJECTED)
 		return nil, errors.NewSkyflowError(errors.INVALID_INPUT_CODE, fmt.Sprintf(errors.UNKNOWN_ERROR, invokeErr.Error()))
@@ -461,12 +508,8 @@ func setQueryParams(request *http.Request, queryParams map[string]interface{}) *
 	request.URL.RawQuery = query.Encode()
 	return nil
 }
-func setHeaders(request *http.Request, api ConnectionController, invokeRequest common.InvokeConnectionRequest) {
-	if api.ApiKey != "" {
-		request.Header.Set(constants.HEADER_AUTHORIZATION, api.ApiKey)
-	} else {
-		request.Header.Set(constants.HEADER_AUTHORIZATION, api.Token)
-	}
+func setHeaders(request *http.Request, authorization string, invokeRequest common.InvokeConnectionRequest) {
+	request.Header.Set(constants.HEADER_AUTHORIZATION, authorization)
 
 	// Only set default content-type if not already set (preserve multipart boundary)
 	if request.Header.Get(constants.HEADER_CONTENT_TYPE) == "" {
@@ -481,8 +524,8 @@ func setHeaders(request *http.Request, api ConnectionController, invokeRequest c
 		request.Header.Set(key, value)
 	}
 }
-func sendRequest(request *http.Request) (*http.Response, string, error) {
-	response, err := http.DefaultClient.Do(request)
+func sendRequest(httpClient *http.Client, request *http.Request) (*http.Response, string, error) {
+	response, err := httpClient.Do(request)
 	requestId := ""
 	if response != nil {
 		requestId = response.Header.Get(constants.RESPONSE_HEADER_REQUEST_ID)

@@ -36,7 +36,7 @@ var (
 )
 
 func init() {
-	Client = &http.Client{}
+	Client = newHTTPClient()
 }
 
 func (insertApi *InsertApi) doValidations() *errors.SkyflowError {
