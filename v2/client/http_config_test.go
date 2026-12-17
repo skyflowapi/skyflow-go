@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	cfg "github.com/skyflowapi/skyflow-go/common/config"
+	"github.com/skyflowapi/skyflow-go/v2/internal/vault/controller"
 	"github.com/skyflowapi/skyflow-go/v2/utils/common"
 	"github.com/skyflowapi/skyflow-go/v2/utils/logger"
 )
@@ -151,6 +152,10 @@ func unexpiredToken() string {
 	return header + "." + payload + ".unsigned"
 }
 
+// The real request-client builder, captured before any spec runs. Other specs in this
+// package replace controller.CreateRequestClientFunc with mocks and leave them in place.
+var realCreateRequestClient = controller.CreateRequestClientFunc
+
 var _ = Describe("Calls through a held service while the client is updated", func() {
 	var (
 		server           *httptest.Server
@@ -168,6 +173,9 @@ var _ = Describe("Calls through a held service while the client is updated", fun
 		}))
 		defaultTransport = http.DefaultTransport
 		http.DefaultTransport = server.Client().Transport
+		previousCreateRequestClient := controller.CreateRequestClientFunc
+		controller.CreateRequestClientFunc = realCreateRequestClient
+		DeferCleanup(func() { controller.CreateRequestClientFunc = previousCreateRequestClient })
 	})
 	AfterEach(func() {
 		http.DefaultTransport = defaultTransport
