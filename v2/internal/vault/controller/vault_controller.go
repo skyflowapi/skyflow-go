@@ -200,7 +200,7 @@ func CreateRequestClient(v *VaultController, requestHeaders map[common.CustomHea
 		option.WithToken(token),
 		option.WithMaxAttempts(1),
 		option.WithHTTPHeader(header),
-		option.WithHTTPClient(helpers.NewHTTPClient(helpers.VaultHttpConfig(*v.Config), v.HttpConfig)),
+		option.WithHTTPClient(helpers.FinalResponseClient(helpers.NewHTTPClient(helpers.VaultHttpConfig(*v.Config), v.HttpConfig))),
 	)
 
 	v.ApiClient = *client

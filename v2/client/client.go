@@ -2,6 +2,7 @@ package client
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/skyflowapi/skyflow-go/v2/internal/helpers"
@@ -218,6 +219,7 @@ func (s *Skyflow) Detect(vaultID ...string) (*detectService, *error.SkyflowError
 
 // GetVaultConfig returns a copy of the VaultConfig registered under vaultId, or an error
 // if it is not found. Changing the copy doesn't change the client: use UpdateVaultConfig.
+// Only Credentials.Context is shared with the client, so don't change the value it holds.
 func (s *Skyflow) GetVaultConfig(vaultId string) (*vaultutils.VaultConfig, *error.SkyflowError) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -226,11 +228,13 @@ func (s *Skyflow) GetVaultConfig(vaultId string) (*vaultutils.VaultConfig, *erro
 		return nil, error.NewSkyflowError(error.INVALID_INPUT_CODE, error.VAULT_ID_NOT_IN_CONFIG_LIST)
 	}
 	copied := *config.config
+	copied.Credentials = copyCredentials(copied.Credentials)
 	return &copied, nil
 }
 
 // GetConnectionConfig returns a copy of the ConnectionConfig registered under connId, or an
 // error if it is not found. Changing the copy doesn't change the client: use UpdateConnectionConfig.
+// Only Credentials.Context is shared with the client, so don't change the value it holds.
 func (s *Skyflow) GetConnectionConfig(connId string) (*vaultutils.ConnectionConfig, *error.SkyflowError) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -239,6 +243,7 @@ func (s *Skyflow) GetConnectionConfig(connId string) (*vaultutils.ConnectionConf
 		return nil, error.NewSkyflowError(error.INVALID_INPUT_CODE, error.CONNECTION_ID_NOT_IN_CONFIG_LIST)
 	}
 	copied := *config.config
+	copied.Credentials = copyCredentials(copied.Credentials)
 	return &copied, nil
 }
 
@@ -632,4 +637,12 @@ func getConnectionConfig(builder map[string]*connectionService, connectionId ...
 	}
 
 	return nil, nil
+}
+
+// copyCredentials gives credentials their own Roles slice, so a caller changing a returned
+// config's roles doesn't change the client. Context is not copied: it can hold any value,
+// and a caller must not change a value it passed in.
+func copyCredentials(credentials vaultutils.Credentials) vaultutils.Credentials {
+	credentials.Roles = slices.Clone(credentials.Roles)
+	return credentials
 }

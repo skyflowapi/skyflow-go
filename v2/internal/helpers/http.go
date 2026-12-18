@@ -1,12 +1,15 @@
 package helpers
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"time"
 
 	cfg "github.com/skyflowapi/skyflow-go/common/config"
 	"github.com/skyflowapi/skyflow-go/common/vaultclient"
 	constants "github.com/skyflowapi/skyflow-go/v2/internal/constants"
+	"github.com/skyflowapi/skyflow-go/v2/internal/generated/core"
 	common "github.com/skyflowapi/skyflow-go/v2/utils/common"
 )
 
@@ -60,4 +63,30 @@ func KeepUnsetTimeouts(updated *common.VaultConfig, current common.VaultConfig) 
 // The call is made once, without retries.
 func NewHTTPClient(vault, client common.HttpConfig) *http.Client {
 	return vaultclient.NewHTTPClient(vaultclient.ResolveHttpConfig(CommonHttpConfig(vault), CommonHttpConfig(client), callDefaults))
+}
+
+// FinalResponseClient wraps client for the generated API client, which is set to make one
+// attempt. It returns a response the generated client would retry (408, 429 or 5xx) as a
+// *core.APIError, because the generated client otherwise sleeps before giving up: outside
+// the call's timeout and ignoring cancellation. The error's message and headers are the
+// ones the generated client would have returned.
+func FinalResponseClient(client *http.Client) core.HTTPClient {
+	return finalResponseClient{client}
+}
+
+type finalResponseClient struct {
+	client *http.Client
+}
+
+func (c finalResponseClient) Do(req *http.Request) (*http.Response, error) {
+	resp, err := c.client.Do(req)
+	if err != nil || !vaultclient.ShouldRetry(resp.StatusCode) {
+		return resp, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return nil, core.NewAPIError(resp.StatusCode, resp.Header, errors.New(string(raw)))
 }

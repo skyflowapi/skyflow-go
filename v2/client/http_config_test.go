@@ -235,21 +235,26 @@ var _ = Describe("Calls through a held service while the client is updated", fun
 	})
 
 	It("hands out copies of configs, which don't change the client", func() {
+		credentials := common.Credentials{Token: "token", Roles: []string{"role-a"}}
 		client, err := NewSkyflow(
-			WithVaults(common.VaultConfig{VaultId: "v1", BaseVaultURL: server.URL, Credentials: common.Credentials{Token: "token"}}),
-			WithConnections(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL, Credentials: common.Credentials{Token: "token"}}),
+			WithVaults(common.VaultConfig{VaultId: "v1", BaseVaultURL: server.URL, Credentials: credentials}),
+			WithConnections(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL, Credentials: credentials}),
 		)
 		Expect(err).To(BeNil())
 
 		config, _ := client.GetVaultConfig("v1")
 		config.BaseVaultURL = "http://insecure.example.com"
+		config.Credentials.Roles[0] = "role-b"
 		connConfig, _ := client.GetConnectionConfig("conn")
 		connConfig.ConnectionUrl = "http://insecure.example.com"
+		connConfig.Credentials.Roles[0] = "role-b"
 
 		config, _ = client.GetVaultConfig("v1")
 		Expect(config.BaseVaultURL).To(Equal(server.URL))
+		Expect(config.Credentials.Roles).To(Equal([]string{"role-a"}))
 		connConfig, _ = client.GetConnectionConfig("conn")
 		Expect(connConfig.ConnectionUrl).To(Equal(server.URL))
+		Expect(connConfig.Credentials.Roles).To(Equal([]string{"role-a"}))
 	})
 
 	It("keeps a connection's URL when an update before its first use sets only credentials", func() {

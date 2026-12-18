@@ -162,6 +162,34 @@ var _ = Describe("VaultController shared by concurrent calls", func() {
 			Expect(elapsed).To(BeNumerically("<", 10*time.Second))
 		})
 	})
+
+	// The vault calls make one attempt. An error response the generated client would retry
+	// (408, 429, 5xx) returns at once, with the same error as one it doesn't retry (400).
+	DescribeTable("an error response returns at once with the server's error",
+		func(status int, httpStatus string) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Request-Id", "req-1")
+				w.WriteHeader(status)
+				_, _ = fmt.Fprintf(w, `{"error":{"grpc_code":14,"http_code":%d,"http_status":%q,"message":"try later","details":[]}}`, status, httpStatus)
+			}))
+			defer server.Close()
+			vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
+
+			start := time.Now()
+			_, err := vault.Query(context.Background(), query, QueryOptions{})
+			Expect(time.Since(start)).To(BeNumerically("<", 400*time.Millisecond))
+			Expect(err).ToNot(BeNil())
+			Expect(err.GetMessage()).To(Equal("Message: try later"))
+			Expect(err.GetHttpCode()).To(Equal(fmt.Sprint(status)))
+			Expect(err.GetHttpStatusCode()).To(Equal(httpStatus))
+			Expect(err.GetRequestId()).To(Equal("req-1"))
+		},
+		Entry("503", http.StatusServiceUnavailable, "Service Unavailable"),
+		Entry("500", http.StatusInternalServerError, "Internal Server Error"),
+		Entry("429", http.StatusTooManyRequests, "Too Many Requests"),
+		Entry("400, not retried", http.StatusBadRequest, "Bad Request"),
+	)
 })
 
 var _ = Describe("ConnectionController shared by concurrent calls", func() {
