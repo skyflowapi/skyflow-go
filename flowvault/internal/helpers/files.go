@@ -23,6 +23,8 @@ import (
 const (
 	putFailedStatus  = "PUT failed: %d"
 	putFailedRequest = "PUT failed: %s"
+	putInsecureURL   = "PUT failed: the signed URL is not an https URL"
+	httpsScheme      = "https"
 	notRegularFile   = "not a regular file"
 	base64LineBreak  = "base64 content contains a line break"
 	contentType      = "Content-Type"
@@ -168,8 +170,12 @@ func fileSize(file *os.File) int64 {
 }
 
 // PutFile uploads one file to its signed URL. The signature is in the URL, so no
-// Authorization header is sent.
+// Authorization header is sent. The URL comes from the vault's response, so a URL that
+// isn't https is refused before the file is read: the file is never sent in clear text.
 func PutFile(ctx context.Context, client *http.Client, signedURL string, file ResolvedFile) (fvcommon.UploadStatus, string) {
+	if !isHTTPSURL(signedURL) {
+		return fvcommon.UploadStatusFailed, putInsecureURL
+	}
 	content, length, err := file.body()
 	if err != nil {
 		return fvcommon.UploadStatusFailed, fmt.Sprintf(putFailedRequest, err.Error())
@@ -197,6 +203,13 @@ func PutFile(ctx context.Context, client *http.Client, signedURL string, file Re
 		return fvcommon.UploadStatusFailed, fmt.Sprintf(putFailedStatus, resp.StatusCode)
 	}
 	return fvcommon.UploadStatusUploaded, ""
+}
+
+// isHTTPSURL reports whether raw is an absolute https URL with a host. The message for a
+// refused URL doesn't quote it, because a signed URL is a write credential.
+func isHTTPSURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && parsed.Scheme == httpsScheme && parsed.Hostname() != ""
 }
 
 // withoutURL drops the request URL that http.Client.Do adds to its errors, because a signed

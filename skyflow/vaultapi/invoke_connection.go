@@ -127,7 +127,7 @@ func (InvokeConnectionApi *InvokeConnectionApi) Post() (map[string]interface{}, 
 		}
 	}
 	logger.Info(fmt.Sprintf(messages.INVOKE_CONNECTION_CALLED, connectionTag))
-	res, err := http.DefaultClient.Do(request)
+	res, err := withDefaultTimeout(http.DefaultClient).Do(request)
 	var requestId = ""
 	if res != nil {
 		requestId = res.Header.Get("x-request-id")

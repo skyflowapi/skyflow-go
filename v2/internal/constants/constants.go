@@ -181,4 +181,7 @@ const (
 	API_TOKENIZED_DATA         = "tokenized_data"
 	TOKENIZED_DATA         = "TokenizedData"
 	UPDATE_SKYFLOW_ID	   = "skyflowId"
+	// DEFAULT_TIMEOUT_SECONDS bounds a whole vault, Detect or connection call when no
+	// Timeout is set on the vault config or the client's HttpConfig.
+	DEFAULT_TIMEOUT_SECONDS = 60
 )

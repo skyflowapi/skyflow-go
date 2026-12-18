@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -80,20 +82,56 @@ var _ = Describe("HTTP config, edge cases", func() {
 
 var _ = Describe("Files, edge cases", func() {
 	It("fails a PUT when the path disappeared or the URL is invalid", func() {
-		status, msg := PutFile(context.Background(), http.DefaultClient, "http://127.0.0.1", ResolvedFile{Path: filepath.Join(GinkgoT().TempDir(), "gone.txt")})
+		status, msg := PutFile(context.Background(), http.DefaultClient, "https://127.0.0.1", ResolvedFile{Path: filepath.Join(GinkgoT().TempDir(), "gone.txt")})
 		Expect(status).To(Equal(fvcommon.UploadStatusFailed))
 		Expect(msg).To(HavePrefix("PUT failed: open "))
 
 		status, msg = PutFile(context.Background(), http.DefaultClient, "://bad-url?signature=secret", ResolvedFile{Base64: "YQ==", DecodedSize: 1})
 		Expect(status).To(Equal(fvcommon.UploadStatusFailed))
-		Expect(msg).To(Equal("PUT failed: missing protocol scheme"))
+		Expect(msg).To(Equal(putInsecureURL))
 		Expect(msg).NotTo(ContainSubstring("signature"))
+	})
+
+	DescribeTable("refuses a signed URL that isn't https, without sending the file or quoting the URL",
+		func(signedURL string) {
+			var calls int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&calls, 1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+			signedURL = strings.ReplaceAll(signedURL, "SERVER", strings.TrimPrefix(server.URL, "http://"))
+
+			// The path doesn't exist: a refused URL fails before the file is opened.
+			status, msg := PutFile(context.Background(), server.Client(), signedURL, ResolvedFile{Path: filepath.Join(GinkgoT().TempDir(), "gone.txt")})
+			Expect(status).To(Equal(fvcommon.UploadStatusFailed))
+			Expect(msg).To(Equal(putInsecureURL))
+			Expect(msg).NotTo(ContainSubstring("signature"))
+			Expect(atomic.LoadInt32(&calls)).To(BeZero())
+		},
+		Entry("plain http", "http://SERVER/upload?signature=secret"),
+		Entry("another scheme", "ftp://SERVER/upload?signature=secret"),
+		Entry("no scheme", "SERVER/upload?signature=secret"),
+		Entry("https without a host", "https:///upload?signature=secret"),
+		Entry("https with only a port", "https://:443/upload?signature=secret"),
+		Entry("an empty URL", ""),
+	)
+
+	It("accepts an https URL whatever the case of its scheme", func() {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+		upper := "HTTPS" + strings.TrimPrefix(server.URL, "https")
+		status, msg := PutFile(context.Background(), server.Client(), upper+"/upload", ResolvedFile{Base64: "YQ==", DecodedSize: 1})
+		Expect(msg).To(BeEmpty())
+		Expect(status).To(Equal(fvcommon.UploadStatusUploaded))
 	})
 
 	It("streams a pipe with an unknown length", func() {
 		var length int64
 		var body string
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw, _ := io.ReadAll(r.Body)
 			length, body = r.ContentLength, string(raw)
 			w.WriteHeader(http.StatusCreated)
@@ -113,7 +151,7 @@ var _ = Describe("Files, edge cases", func() {
 			_, _ = writer.WriteString("piped")
 			_ = writer.Close()
 		}()
-		status, msg := PutFile(context.Background(), http.DefaultClient, server.URL, ResolvedFile{Object: reader})
+		status, msg := PutFile(context.Background(), server.Client(), server.URL, ResolvedFile{Object: reader})
 		Expect(msg).To(BeEmpty())
 		Expect(status).To(Equal(fvcommon.UploadStatusUploaded))
 		Expect(length).To(Equal(int64(-1)))

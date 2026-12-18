@@ -5,8 +5,10 @@ package vaultapi
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"reflect"
+	"time"
 
 	"github.com/skyflowapi/skyflow-go/commonutils/errors"
 	logger "github.com/skyflowapi/skyflow-go/commonutils/logwrapper"
@@ -15,6 +17,27 @@ import (
 )
 
 var clientTag = "Client"
+
+// defaultHTTPTimeout bounds a whole request, response body included, so a
+// stalled network or server can't hold a call open forever.
+const defaultHTTPTimeout = 60 * time.Second
+
+// newHTTPClient returns the client used for vault calls.
+func newHTTPClient() *http.Client {
+	return &http.Client{Timeout: defaultHTTPTimeout}
+}
+
+// withDefaultTimeout returns client unchanged when it already has a timeout,
+// otherwise a copy of it with defaultHTTPTimeout. The caller's client is
+// never modified.
+func withDefaultTimeout(client *http.Client) *http.Client {
+	if client.Timeout != 0 {
+		return client
+	}
+	bounded := *client
+	bounded.Timeout = defaultHTTPTimeout
+	return &bounded
+}
 
 func isValidVaultDetails(configuration common.Configuration) *errors.SkyflowError {
 	logger.Info(fmt.Sprintf(messages.VALIDATE_INIT_CONFIG, clientTag))

@@ -2,6 +2,7 @@ package common
 
 import (
 	"os"
+	"time"
 
 	cfg "github.com/skyflowapi/skyflow-go/common/config"
 	sa "github.com/skyflowapi/skyflow-go/common/serviceaccount"
@@ -46,8 +47,7 @@ type SignedDataTokensOptions struct {
 	LogLevel   logger.LogLevel
 }
 
-// VaultConfig identifies a vault and how to reach and authenticate to it. It has no timeout or
-// retry settings: calls use the SDK's defaults.
+// VaultConfig identifies a vault and how to reach and authenticate to it.
 type VaultConfig struct {
 	VaultId   string
 	ClusterId string
@@ -58,6 +58,30 @@ type VaultConfig struct {
 	BaseVaultURL string
 	Env          Env
 	Credentials  Credentials
+	// Optional timeouts for this vault's calls, Detect calls included. A zero value means
+	// "not set": the client's HttpConfig applies, then the SDK default. See HttpConfig for
+	// what each one bounds.
+	Timeout        time.Duration
+	ConnectTimeout time.Duration
+	ReadTimeout    time.Duration
+	WriteTimeout   time.Duration
+}
+
+// HttpConfig holds client-level call timeouts, set with client.WithHttpConfig. They apply
+// to vault, Detect and connection calls. A timeout set on a VaultConfig wins over the one
+// here for that vault's calls. A zero value means "not set": the SDK default applies, which
+// is a 60 second Timeout and no per-attempt limit.
+type HttpConfig struct {
+	// Timeout bounds the whole call. Detect calls are retried, and the retries count
+	// against it.
+	Timeout time.Duration
+	// ConnectTimeout bounds opening a connection, per attempt.
+	ConnectTimeout time.Duration
+	// ReadTimeout bounds the wait for the server to start responding once the request is
+	// sent, per attempt.
+	ReadTimeout time.Duration
+	// WriteTimeout bounds each write of the request to the connection, per attempt.
+	WriteTimeout time.Duration
 }
 
 type Credentials = cfg.Credentials
