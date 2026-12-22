@@ -23,6 +23,7 @@ import (
 const (
 	putFailedStatus  = "PUT failed: %d"
 	putFailedRequest = "PUT failed: %s"
+	httpsScheme      = "https"
 	notRegularFile   = "not a regular file"
 	base64LineBreak  = "base64 content contains a line break"
 	contentType      = "Content-Type"
@@ -168,8 +169,15 @@ func fileSize(file *os.File) int64 {
 }
 
 // PutFile uploads one file to its signed URL. The signature is in the URL, so no
-// Authorization header is sent.
+// Authorization header is sent. The URL comes from the vault's response, so a URL that
+// isn't https is refused before the file is read, and a redirect is not followed: the
+// file is never sent in clear text or to a host other than the signed URL's.
 func PutFile(ctx context.Context, client *http.Client, signedURL string, file ResolvedFile) (fvcommon.UploadStatus, string) {
+	// The caller checks the URL too, to log the column; checked again so PutFile is safe alone.
+	// The error doesn't quote the URL, because a signed URL is a write credential.
+	if !IsHTTPSURL(signedURL) {
+		return fvcommon.UploadStatusFailed, fvconsts.INSECURE_SIGNED_URL_ERROR
+	}
 	content, length, err := file.body()
 	if err != nil {
 		return fvcommon.UploadStatusFailed, fmt.Sprintf(putFailedRequest, err.Error())
@@ -187,7 +195,7 @@ func PutFile(ctx context.Context, client *http.Client, signedURL string, file Re
 	if file.ContentType != "" {
 		req.Header.Set(contentType, file.ContentType)
 	}
-	resp, err := client.Do(req)
+	resp, err := withoutRedirects(client).Do(req)
 	if err != nil {
 		return fvcommon.UploadStatusFailed, fmt.Sprintf(putFailedRequest, withoutURL(err).Error())
 	}
@@ -197,6 +205,20 @@ func PutFile(ctx context.Context, client *http.Client, signedURL string, file Re
 		return fvcommon.UploadStatusFailed, fmt.Sprintf(putFailedStatus, resp.StatusCode)
 	}
 	return fvcommon.UploadStatusUploaded, ""
+}
+
+// withoutRedirects returns a copy of client that returns a redirect response as it is,
+// which fails the upload with its status, instead of following it.
+func withoutRedirects(client *http.Client) *http.Client {
+	upload := *client
+	upload.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &upload
+}
+
+// IsHTTPSURL reports whether raw is an absolute https URL with a host.
+func IsHTTPSURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && parsed.Scheme == httpsScheme && parsed.Hostname() != ""
 }
 
 // withoutURL drops the request URL that http.Client.Do adds to its errors, because a signed

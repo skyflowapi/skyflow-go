@@ -914,6 +914,8 @@ The signed URL is a credential that expires after about 15 minutes. The SDK uses
   - A record that fails in the first step comes back with its `Error` set, and every one of its columns is `SKIPPED` with that error.
   - A column the vault returned no signed URL for is `SKIPPED`, with the error `"No signed URL was returned for this column; file was not uploaded."`.
   - A column whose upload fails is `FAILED`, with an error such as `"PUT failed: 403"`. Other columns and records are unaffected.
+  - A column whose signed URL isn't an `https` URL is `FAILED` with the error `"PUT failed: the signed URL is not an https URL"`, and its file is never read or sent.
+  - A redirect from a signed URL is not followed: the column is `FAILED` with the redirect's status, such as `"PUT failed: 307"`, and the file is not sent anywhere else.
   - When any column of a record was not uploaded, the record's `Error` is set to `"<n> of <m> files were not uploaded. See each column for details."` and its `RequestId` is filled in. Its `HttpCode` stays the one the vault returned.
   - Results are matched to your records by position. If the vault returns a different number of records, or a record for another table (or another `SkyflowId`, when you set one), nothing is uploaded for the records affected and they come back with the error `"Upload response did not match the request; file was not uploaded."`. Two new records in the same table can't be told apart, so if the vault ever returned those in a different order their files would be reported against each other.
 

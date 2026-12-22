@@ -26,7 +26,7 @@ var _ = Describe("Files, FIFOs", func() {
 			defer close(done)
 			Expect(checkReadable(fifo)).To(MatchError(notRegularFile))
 			// A path that passed the check and was then swapped for a FIFO is refused too.
-			status, msg := PutFile(context.Background(), http.DefaultClient, "http://127.0.0.1", ResolvedFile{Path: fifo})
+			status, msg := PutFile(context.Background(), http.DefaultClient, "https://127.0.0.1", ResolvedFile{Path: fifo})
 			Expect(status).To(Equal(fvcommon.UploadStatusFailed))
 			Expect(msg).To(ContainSubstring(notRegularFile))
 		}()
