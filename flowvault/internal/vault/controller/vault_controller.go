@@ -304,6 +304,11 @@ func uploadToSignedURLs(ctx context.Context, client *http.Client, requested []fv
 				columnResult.Error = fvconsts.NO_SIGNED_URL_ERROR
 				continue
 			}
+			if !fvhelpers.IsHTTPSURL(signedURL) {
+				fvlogger.Error(fmt.Sprintf(logs.INVALID_SIGNED_URL, column.Column))
+				columnResult.UploadStatus, columnResult.Error = fvcommon.UploadStatusFailed, fvconsts.INSECURE_SIGNED_URL_ERROR
+				continue
+			}
 			uploads = append(uploads, func() {
 				columnResult.UploadStatus, columnResult.Error = fvhelpers.PutFile(ctx, client, signedURL, file)
 			})

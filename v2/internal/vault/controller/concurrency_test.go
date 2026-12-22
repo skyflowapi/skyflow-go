@@ -6,7 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -271,5 +274,242 @@ var _ = Describe("ConnectionController shared by concurrent calls", func() {
 		_, err := connection.Invoke(context.Background(), request)
 		Expect(err).ToNot(BeNil())
 		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
+	})
+})
+
+var _ = Describe("Token preparation with the call's context", func() {
+	query := QueryRequest{Query: "SELECT * FROM persons"}
+	invoke := InvokeConnectionRequest{Method: POST, Body: map[string]interface{}{"data": "test"}}
+	var originalVault func(*VaultController, map[CustomHeaderKey]string) *skyflowError.SkyflowError
+	var originalConnection func(*ConnectionController) *skyflowError.SkyflowError
+	var release chan struct{}
+	var started chan struct{}
+	var requests atomic.Int64
+
+	BeforeEach(func() {
+		originalVault = CreateRequestClientFunc
+		originalConnection = SetBearerTokenForConnectionControllerFunc
+		release = make(chan struct{})
+		started = make(chan struct{}, 10)
+		requests.Store(0)
+		// A token request that waits until the test releases it.
+		CreateRequestClientFunc = func(v *VaultController, headers map[CustomHeaderKey]string) *skyflowError.SkyflowError {
+			requests.Add(1)
+			started <- struct{}{}
+			<-release
+			return CreateRequestClient(v, headers)
+		}
+		SetBearerTokenForConnectionControllerFunc = func(v *ConnectionController) *skyflowError.SkyflowError {
+			requests.Add(1)
+			started <- struct{}{}
+			<-release
+			v.Token = "token"
+			return nil
+		}
+	})
+	AfterEach(func() {
+		CreateRequestClientFunc = originalVault
+		SetBearerTokenForConnectionControllerFunc = originalConnection
+	})
+
+	expectCancelled := func(err *skyflowError.SkyflowError) {
+		Expect(err).ToNot(BeNil())
+		Expect(err.GetHttpCode()).To(Equal(string(skyflowError.REQUEST_CANCELLED)))
+		Expect(err.GetMessage()).To(ContainSubstring(skyflowError.BEARER_TOKEN_CANCELLED))
+	}
+
+	It("lets a vault call waiting for the token give up when its context ends", func() {
+		server := echoServer()
+		defer server.Close()
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
+
+		first := make(chan *skyflowError.SkyflowError, 1)
+		go func() {
+			_, err := vault.Query(context.Background(), query, QueryOptions{})
+			first <- err
+		}()
+		<-started
+
+		// Waits for the lock the first call holds.
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := vault.Query(ctx, query, QueryOptions{})
+		expectCancelled(err)
+		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
+
+		// An ended context never starts a token request.
+		_, err = vault.Query(ctx, query, QueryOptions{})
+		expectCancelled(err)
+		Expect(requests.Load()).To(Equal(int64(1)))
+
+		close(release)
+		Expect(<-first).To(BeNil())
+	})
+
+	It("returns an error, not a panic, for a vault call with a nil context", func() {
+		close(release)
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: "https://example.com", Credentials: Credentials{ApiKey: "sky-token"}}}
+		var ctx context.Context
+		_, err := vault.Query(ctx, query, QueryOptions{})
+		Expect(err).ToNot(BeNil())
+		// The request itself refuses the nil context, as it did before the lock.
+		Expect(err.GetMessage()).To(ContainSubstring("nil Context"))
+		Expect(err.GetHttpCode()).NotTo(Equal(string(skyflowError.REQUEST_CANCELLED)))
+	})
+
+	It("returns a panic while preparing a call as an error, and frees the lock", func() {
+		close(release)
+		server := echoServer()
+		defer server.Close()
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
+		panicking := true
+		CreateRequestClientFunc = func(v *VaultController, headers map[CustomHeaderKey]string) *skyflowError.SkyflowError {
+			if panicking {
+				panic("token request failed")
+			}
+			return CreateRequestClient(v, headers)
+		}
+
+		_, err := vault.Query(context.Background(), query, QueryOptions{})
+		Expect(err).ToNot(BeNil())
+		Expect(err.GetCode()).To(ContainSubstring(string(skyflowError.SERVER)))
+		Expect(err.GetMessage()).To(ContainSubstring("token request failed"))
+
+		panicking = false
+		_, err = vault.Query(context.Background(), query, QueryOptions{})
+		Expect(err).To(BeNil())
+	})
+
+	It("gives the token request its own copy of the call's headers", func() {
+		server := echoServer()
+		defer server.Close()
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
+		headers := map[CustomHeaderKey]string{RequestIdHeader: "original"}
+		seen := make(chan string, 1)
+		CreateRequestClientFunc = func(v *VaultController, got map[CustomHeaderKey]string) *skyflowError.SkyflowError {
+			started <- struct{}{}
+			<-release
+			if id, ok := got[RequestIdHeader]; ok {
+				seen <- id
+			}
+			return CreateRequestClient(v, got)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan *skyflowError.SkyflowError, 1)
+		go func() {
+			_, err := vault.Query(ctx, query, QueryOptions{CustomHeaders: headers})
+			done <- err
+		}()
+		<-started
+		cancel()
+		expectCancelled(<-done)
+
+		// The caller changes its map once its call has returned; the request still being
+		// prepared doesn't see it.
+		headers[RequestIdHeader] = "changed"
+		close(release)
+		res, err := vault.Query(context.Background(), query, QueryOptions{})
+		Expect(err).To(BeNil())
+		Expect(res).NotTo(BeNil())
+		Expect(<-seen).To(Equal("original"))
+	})
+
+	It("lets a vault call give up during its own token request, and frees the lock after", func() {
+		server := echoServer()
+		defer server.Close()
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan *skyflowError.SkyflowError, 1)
+		go func() {
+			_, err := vault.Query(ctx, query, QueryOptions{})
+			done <- err
+		}()
+		<-started
+		cancel()
+		expectCancelled(<-done)
+
+		close(release)
+		_, err := vault.Query(context.Background(), query, QueryOptions{})
+		Expect(err).To(BeNil())
+	})
+
+	It("lets a connection call give up during its token request, and frees the lock after", func() {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer server.Close()
+		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL}}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan *skyflowError.SkyflowError, 1)
+		go func() {
+			_, err := connection.Invoke(ctx, invoke)
+			done <- err
+		}()
+		<-started
+		cancel()
+		expectCancelled(<-done)
+
+		_, err := connection.Invoke(ctx, invoke)
+		expectCancelled(err)
+		Expect(requests.Load()).To(Equal(int64(1)))
+
+		close(release)
+		_, err = connection.Invoke(context.Background(), invoke)
+		Expect(err).To(BeNil())
+	})
+})
+
+var _ = Describe("UploadFile through the per-call client", func() {
+	var original func(*VaultController, map[CustomHeaderKey]string) *skyflowError.SkyflowError
+	var file string
+
+	BeforeEach(func() {
+		original = CreateRequestClientFunc
+		CreateRequestClientFunc = CreateRequestClient
+		// A local file, so the specs need no credentials file or other fixture.
+		file = filepath.Join(GinkgoT().TempDir(), "upload.txt")
+		Expect(os.WriteFile(file, []byte("content"), 0o600)).To(Succeed())
+	})
+	AfterEach(func() {
+		CreateRequestClientFunc = original
+	})
+
+	upload := func(status int, body string) (*FileUploadResponse, *skyflowError.SkyflowError, string) {
+		var received string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if f, _, err := r.FormFile("file"); err == nil {
+				raw, _ := io.ReadAll(f)
+				received = string(raw)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("x-request-id", "req-1")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		defer server.Close()
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
+		res, err := vault.UploadFile(context.Background(), FileUploadRequest{Table: "table", ColumnName: "column", FilePath: file, SkyflowId: "skyflowid"}, FileUploadOptions{})
+		return res, err, received
+	}
+
+	It("uploads the file and returns its skyflow ID", func() {
+		res, err, received := upload(http.StatusOK, `{"skyflowID":"id"}`)
+		Expect(err).To(BeNil())
+		Expect(res.SkyflowId).To(Equal("id"))
+		Expect(received).To(Equal("content"))
+	})
+
+	It("returns the vault's error", func() {
+		res, err, _ := upload(http.StatusBadRequest, `{"error":{"message":"bad column","http_code":400}}`)
+		Expect(res).To(BeNil())
+		Expect(err).ToNot(BeNil())
+		Expect(err.GetHttpCode()).To(Equal("400"))
+		Expect(err.GetMessage()).To(ContainSubstring("bad column"))
+		Expect(err.GetRequestId()).To(Equal("req-1"))
 	})
 })

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -235,26 +236,67 @@ var _ = Describe("Calls through a held service while the client is updated", fun
 	})
 
 	It("hands out copies of configs, which don't change the client", func() {
-		credentials := common.Credentials{Token: "token", Roles: []string{"role-a"}}
+		newContext := func() map[string]interface{} {
+			return map[string]interface{}{"user": "a", "nested": map[string]interface{}{"ids": []interface{}{"x"}}}
+		}
+		credentials := func() common.Credentials {
+			return common.Credentials{Token: "token", Roles: []string{"role-a"}, Context: newContext()}
+		}
 		client, err := NewSkyflow(
-			WithVaults(common.VaultConfig{VaultId: "v1", BaseVaultURL: server.URL, Credentials: credentials}),
-			WithConnections(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL, Credentials: credentials}),
+			WithVaults(common.VaultConfig{VaultId: "v1", BaseVaultURL: server.URL, Credentials: credentials()}),
+			WithConnections(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL, Credentials: credentials()}),
 		)
 		Expect(err).To(BeNil())
 
+		changeCredentials := func(c *common.Credentials) {
+			c.Roles[0] = "role-b"
+			ctx := c.Context.(map[string]interface{})
+			ctx["user"] = "b"
+			nested := ctx["nested"].(map[string]interface{})
+			nested["ids"].([]interface{})[0] = "y"
+		}
 		config, _ := client.GetVaultConfig("v1")
 		config.BaseVaultURL = "http://insecure.example.com"
-		config.Credentials.Roles[0] = "role-b"
+		changeCredentials(&config.Credentials)
 		connConfig, _ := client.GetConnectionConfig("conn")
 		connConfig.ConnectionUrl = "http://insecure.example.com"
-		connConfig.Credentials.Roles[0] = "role-b"
+		changeCredentials(&connConfig.Credentials)
 
 		config, _ = client.GetVaultConfig("v1")
 		Expect(config.BaseVaultURL).To(Equal(server.URL))
-		Expect(config.Credentials.Roles).To(Equal([]string{"role-a"}))
+		Expect(config.Credentials).To(Equal(credentials()))
 		connConfig, _ = client.GetConnectionConfig("conn")
 		Expect(connConfig.ConnectionUrl).To(Equal(server.URL))
-		Expect(connConfig.Credentials.Roles).To(Equal([]string{"role-a"}))
+		Expect(connConfig.Credentials).To(Equal(credentials()))
+	})
+
+	It("copies a credentials context that is not a map as it is", func() {
+		Expect(copyContext(nil)).To(BeNil())
+		Expect(copyContext(map[string]interface{}(nil))).To(BeNil())
+		Expect(copyContext([]interface{}(nil))).To(BeNil())
+		for _, value := range []interface{}{"ctx", 42, true} {
+			Expect(copyContext(value)).To(Equal(value))
+		}
+	})
+
+	It("copies a credentials context only up to maxContextDepth levels", func() {
+		// A map that contains itself: copying it must stop instead of recursing forever.
+		cyclic := map[string]interface{}{}
+		cyclic["self"] = cyclic
+		copied := copyContext(cyclic).(map[string]interface{})
+		Expect(reflect.ValueOf(copied).Pointer()).NotTo(Equal(reflect.ValueOf(cyclic).Pointer()))
+
+		level := copied
+		for depth := 1; depth < maxContextDepth; depth++ {
+			level = level["self"].(map[string]interface{})
+			Expect(reflect.ValueOf(level).Pointer()).NotTo(Equal(reflect.ValueOf(cyclic).Pointer()))
+		}
+		// Below the limit the original map is shared.
+		Expect(reflect.ValueOf(level["self"]).Pointer()).To(Equal(reflect.ValueOf(cyclic).Pointer()))
+
+		// A typed map is not copied: it stays shared with the client.
+		typed := map[string]string{"user": "a"}
+		Expect(reflect.ValueOf(copyContext(typed)).Pointer()).To(Equal(reflect.ValueOf(typed).Pointer()))
 	})
 
 	It("keeps a connection's URL when an update before its first use sets only credentials", func() {

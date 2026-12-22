@@ -219,7 +219,7 @@ func (s *Skyflow) Detect(vaultID ...string) (*detectService, *error.SkyflowError
 
 // GetVaultConfig returns a copy of the VaultConfig registered under vaultId, or an error
 // if it is not found. Changing the copy doesn't change the client: use UpdateVaultConfig.
-// Only Credentials.Context is shared with the client, so don't change the value it holds.
+// See copyContext for which Credentials.Context values are copied.
 func (s *Skyflow) GetVaultConfig(vaultId string) (*vaultutils.VaultConfig, *error.SkyflowError) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -234,7 +234,7 @@ func (s *Skyflow) GetVaultConfig(vaultId string) (*vaultutils.VaultConfig, *erro
 
 // GetConnectionConfig returns a copy of the ConnectionConfig registered under connId, or an
 // error if it is not found. Changing the copy doesn't change the client: use UpdateConnectionConfig.
-// Only Credentials.Context is shared with the client, so don't change the value it holds.
+// See copyContext for which Credentials.Context values are copied.
 func (s *Skyflow) GetConnectionConfig(connId string) (*vaultutils.ConnectionConfig, *error.SkyflowError) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -639,10 +639,52 @@ func getConnectionConfig(builder map[string]*connectionService, connectionId ...
 	return nil, nil
 }
 
-// copyCredentials gives credentials their own Roles slice, so a caller changing a returned
-// config's roles doesn't change the client. Context is not copied: it can hold any value,
-// and a caller must not change a value it passed in.
+// copyCredentials gives credentials their own Roles slice and Context value, so a caller
+// changing a returned config's credentials doesn't change the client.
 func copyCredentials(credentials vaultutils.Credentials) vaultutils.Credentials {
 	credentials.Roles = slices.Clone(credentials.Roles)
+	credentials.Context = copyContext(credentials.Context)
 	return credentials
+}
+
+// maxContextDepth is how deep copyContext copies a credentials context. Deeper values are
+// shared with the client, so a context that contains itself can't recurse without end.
+const maxContextDepth = 32
+
+// copyContext copies a credentials context: map[string]interface{} and []interface{} values
+// are copied, nested up to maxContextDepth levels. Every other value is returned as it is:
+// strings, numbers and booleans can't be changed, and other maps, slices and pointers, such
+// as a map[string]string, stay shared with the client.
+func copyContext(value interface{}) interface{} {
+	return copyContextAt(value, 0)
+}
+
+func copyContextAt(value interface{}, depth int) interface{} {
+	if depth >= maxContextDepth {
+		return value
+	}
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		// A nil map stays a nil map of the same type, not an empty one.
+		if typed == nil {
+			return typed
+		}
+		copied := make(map[string]interface{}, len(typed))
+		for key, item := range typed {
+			copied[key] = copyContextAt(item, depth+1)
+		}
+		return copied
+	case []interface{}:
+		// A nil slice stays a nil slice of the same type, not an empty one.
+		if typed == nil {
+			return typed
+		}
+		copied := make([]interface{}, len(typed))
+		for index, item := range typed {
+			copied[index] = copyContextAt(item, depth+1)
+		}
+		return copied
+	default:
+		return value
+	}
 }

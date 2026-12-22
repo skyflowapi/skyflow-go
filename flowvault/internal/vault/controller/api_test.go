@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,8 @@ import (
 	fvconsts "github.com/skyflowapi/skyflow-go/flowvault/internal/constants"
 	fvcommon "github.com/skyflowapi/skyflow-go/flowvault/utils/common"
 	fverrors "github.com/skyflowapi/skyflow-go/flowvault/utils/error"
+	fvlogger "github.com/skyflowapi/skyflow-go/flowvault/utils/logger"
+	logs "github.com/skyflowapi/skyflow-go/flowvault/utils/messages"
 )
 
 // fakeFlowService records each request and answers with the response set for its path.
@@ -406,6 +410,11 @@ var _ = Describe("VaultController API calls", func() {
 	})
 
 	It("doesn't send a file to a signed URL that isn't https", func() {
+		var logged bytes.Buffer
+		fvlogger.SetOutput(&logged)
+		DeferCleanup(fvlogger.SetOutput, os.Stderr)
+		fvlogger.SetLogLevel(fvlogger.ERROR)
+		DeferCleanup(fvlogger.SetLogLevel, fvlogger.ERROR)
 		var puts int32
 		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt32(&puts, 1)
@@ -424,12 +433,14 @@ var _ = Describe("VaultController API calls", func() {
 		Expect(err).To(BeNil())
 		Expect(atomic.LoadInt32(&puts)).To(BeZero())
 		Expect(resp.Records[0].Columns[0]).To(Equal(fvcommon.UploadFilesColumnResult{
-			Column: "a", FileName: "a.pdf", UploadStatus: fvcommon.UploadStatusFailed, Error: "PUT failed: the signed URL is not an https URL",
+			Column: "a", FileName: "a.pdf", UploadStatus: fvcommon.UploadStatusFailed, Error: fvconsts.INSECURE_SIGNED_URL_ERROR,
 		}))
 		// The other column's https URL is still used.
 		Expect(resp.Records[0].Columns[1].UploadStatus).To(Equal(fvcommon.UploadStatusUploaded))
 		Expect(fake.puts["/signed/b"]).To(Equal("pdf"))
 		Expect(resp.Records[0].Error).To(Equal("1 of 2 files were not uploaded. See each column for details."))
+		Expect(logged.String()).To(ContainSubstring(fmt.Sprintf(logs.INVALID_SIGNED_URL, "a")))
+		Expect(logged.String()).NotTo(ContainSubstring("signature"))
 	})
 
 	It("uploads one *os.File used by two columns in full to both", func() {

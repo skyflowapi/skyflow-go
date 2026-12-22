@@ -3,8 +3,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
-	"sync"
 
 	"github.com/skyflowapi/skyflow-go/common/vaultclient"
 	constants "github.com/skyflowapi/skyflow-go/v2/internal/constants"
@@ -33,25 +33,29 @@ type VaultController struct {
 	HttpConfig common.HttpConfig
 	// mu guards the token, the credentials, the config and ApiClient: concurrent calls
 	// share the controller, and the client updates it in place.
-	mu sync.Mutex
+	mu authLock
 }
 
 // prepare builds the API client for one call and returns that call's own copy, so
-// concurrent calls never use each other's client, headers or token.
-func (v *VaultController) prepare(requestHeaders map[common.CustomHeaderKey]string) (client.Client, *skyflowError.SkyflowError) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if err := CreateRequestClientFunc(v, requestHeaders); err != nil {
-		return client.Client{}, err
-	}
-	return v.ApiClient, nil
+// concurrent calls never use each other's client, headers or token. It stops waiting for
+// the lock or a bearer token when ctx ends.
+func (v *VaultController) prepare(ctx context.Context, requestHeaders map[common.CustomHeaderKey]string) (client.Client, *skyflowError.SkyflowError) {
+	// Copied because the client is built after a cancelled call returns, when the caller may
+	// already be changing its headers.
+	headers := maps.Clone(requestHeaders)
+	return runLocked(ctx, &v.mu, func() (client.Client, *skyflowError.SkyflowError) {
+		if err := CreateRequestClientFunc(v, headers); err != nil {
+			return client.Client{}, err
+		}
+		return v.ApiClient, nil
+	})
 }
 
 // SetCommonCredentials replaces the client-level credentials and drops the cached token,
 // so the next call authenticates with them.
 func (v *VaultController) SetCommonCredentials(credentials *common.Credentials) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.lock()
+	defer v.mu.unlock()
 	v.CommonCreds = credentials
 	v.Token = ""
 	v.ApiKey = ""
@@ -62,8 +66,8 @@ func (v *VaultController) SetCommonCredentials(credentials *common.Credentials) 
 // token. A URL set through either field replaces the stored one; a cluster ID without a
 // URL clears it, because a stored URL would take precedence over the cluster ID.
 func (v *VaultController) ApplyConfigUpdate(updated common.VaultConfig) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.lock()
+	defer v.mu.unlock()
 	if !isCredentialsEmpty(updated.Credentials) {
 		v.Config.Credentials = updated.Credentials
 		v.Token = ""
@@ -268,7 +272,7 @@ func (v *VaultController) Insert(ctx context.Context, request common.InsertReque
 	// Initialize the response structure
 	var resp common.InsertResponse
 	var insertedFields, errors []map[string]interface{}
-	apiClient, prepErr := v.prepare(options.CustomHeaders)
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
 	}
@@ -355,7 +359,7 @@ func (v *VaultController) Detokenize(ctx context.Context, request common.Detoken
 		return nil, er
 	}
 
-	apiClient, prepErr := v.prepare(options.CustomHeaders)
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
 	}
@@ -432,7 +436,7 @@ func (v *VaultController) Get(ctx context.Context, request common.GetRequest, op
 		return nil, er
 	}
 	var data []map[string]interface{}
-	apiClient, prepErr := v.prepare(options.CustomHeaders)
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
 	}
@@ -529,7 +533,7 @@ func (v *VaultController) Delete(ctx context.Context, request common.DeleteReque
 		return nil, er
 	}
 
-	apiClient, prepErr := v.prepare(options.CustomHeaders)
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
 	}
@@ -567,7 +571,7 @@ func (v *VaultController) Query(ctx context.Context, queryRequest common.QueryRe
 	}
 	var fields []map[string]interface{}
 
-	apiClient, prepErr := v.prepare(options.CustomHeaders)
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
 	}
@@ -607,7 +611,7 @@ func (v *VaultController) Update(ctx context.Context, request common.UpdateReque
 	if er := validation.ValidateCustomHeaders(v.CustomHeaders, constants.CLIENT_HEADER_MESSAGE_PREFIX); er != nil {
 		return nil, er
 	}
-	apiClient, prepErr := v.prepare(options.CustomHeaders)
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
 	}
@@ -672,7 +676,7 @@ func (v *VaultController) Tokenize(ctx context.Context, request []common.Tokeniz
 	if err := validation.ValidateCustomHeaders(v.CustomHeaders, constants.CLIENT_HEADER_MESSAGE_PREFIX); err != nil {
 		return nil, err
 	}
-	apiClient, prepErr := v.prepare(options.CustomHeaders)
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
 	}
@@ -707,7 +711,7 @@ func (v *VaultController) UploadFile(ctx context.Context, request common.FileUpl
 		return nil, err
 	}
 
-	apiClient, prepErr := v.prepare(options.CustomHeaders)
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
 	}

@@ -21,6 +21,7 @@ const (
 	INVALID_CONNECTION_URL                            string = internal.SDK_PREFIX + " Initialization failed. Invalid connection URL. Specify a valid connection URL."
 	EMPTY_CONNECTION_URL                              string = internal.SDK_PREFIX + " Initialization failed. Invalid connection URL. Connection URL must not be empty."
 	INSECURE_CONNECTION_URL                           string = internal.SDK_PREFIX + " Initialization failed. Insecure connection URL. Specify an https connection URL."
+	BEARER_TOKEN_CANCELLED                            string = internal.SDK_PREFIX + " Request cancelled. The context ended before a bearer token was available."
 	TOKEN_EXPIRED                                     string = internal.SDK_PREFIX + " Validation error. Token provided is either invalid or has expired. Specify a valid token."
 	MULTIPLE_TOKEN_GENERATION_MEANS_PASSED            string = internal.SDK_PREFIX + " Initialization failed. Invalid credentials. Specify only one from 'path', 'credentialsString', 'token' or 'apiKey'."
 	NO_TOKEN_GENERATION_MEANS_PASSED                  string = internal.SDK_PREFIX + " Initialization failed. Invalid credentials. Specify any one from 'path', 'credentialsString', 'token' or 'apiKey'."

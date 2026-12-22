@@ -12,7 +12,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/skyflowapi/skyflow-go/common/vaultclient"
 	constants "github.com/skyflowapi/skyflow-go/v2/internal/constants"
@@ -41,29 +40,32 @@ type ConnectionController struct {
 	HttpConfig common.HttpConfig
 	// mu guards the token, the credentials and the config: concurrent calls share the
 	// controller, and the client updates it in place.
-	mu sync.Mutex
+	mu authLock
 }
 
 // prepare authenticates one call and returns its authorization header value and the
-// connection URL, read together so a concurrent update can't mix two configs.
-func (v *ConnectionController) prepare() (string, string, *errors.SkyflowError) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if err := SetBearerTokenForConnectionControllerFunc(v); err != nil {
-		return "", "", err
-	}
-	authorization := v.Token
-	if v.ApiKey != "" {
-		authorization = v.ApiKey
-	}
-	return authorization, v.Config.ConnectionUrl, nil
+// connection URL, read together so a concurrent update can't mix two configs. It stops
+// waiting for the lock or a bearer token when ctx ends.
+func (v *ConnectionController) prepare(ctx context.Context) (string, string, *errors.SkyflowError) {
+	type prepared struct{ authorization, url string }
+	result, err := runLocked(ctx, &v.mu, func() (prepared, *errors.SkyflowError) {
+		if err := SetBearerTokenForConnectionControllerFunc(v); err != nil {
+			return prepared{}, err
+		}
+		authorization := v.Token
+		if v.ApiKey != "" {
+			authorization = v.ApiKey
+		}
+		return prepared{authorization: authorization, url: v.Config.ConnectionUrl}, nil
+	})
+	return result.authorization, result.url, err
 }
 
 // SetCommonCredentials replaces the client-level credentials and drops the cached token,
 // so the next call authenticates with them.
 func (v *ConnectionController) SetCommonCredentials(credentials *common.Credentials) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.lock()
+	defer v.mu.unlock()
 	v.CommonCreds = credentials
 	v.Token = ""
 	v.ApiKey = ""
@@ -72,8 +74,8 @@ func (v *ConnectionController) SetCommonCredentials(credentials *common.Credenti
 // ApplyConfigUpdate merges an update into the connection config: new credentials, which
 // drop the cached token, and a new URL. Fields left unset keep their values.
 func (v *ConnectionController) ApplyConfigUpdate(updated common.ConnectionConfig) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.lock()
+	defer v.mu.unlock()
 	if !isCredentialsEmpty(updated.Credentials) {
 		v.Config.Credentials = updated.Credentials
 		v.Token = ""
@@ -134,7 +136,7 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 	if er != nil {
 		return nil, er
 	}
-	authorization, connectionUrl, err := v.prepare()
+	authorization, connectionUrl, err := v.prepare(ctx)
 	if err != nil {
 		return nil, err
 	}
