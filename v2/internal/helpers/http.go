@@ -120,7 +120,7 @@ func sameHostRedirects(client *http.Client) *http.Client {
 	bounded := *client
 	policy := client.CheckRedirect
 	bounded.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if req.URL.Scheme != "https" || req.URL.Host != via[0].URL.Host {
+		if req.URL.Scheme != constants.SECURE_SCHEME || req.URL.Host != via[0].URL.Host {
 			return http.ErrUseLastResponse
 		}
 		if policy != nil {

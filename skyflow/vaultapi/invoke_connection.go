@@ -142,7 +142,7 @@ func (InvokeConnectionApi *InvokeConnectionApi) Post() (map[string]interface{}, 
 	err = json.Unmarshal(data, &result)
 	if err != nil {
 		logger.Error(common.AppendRequestId(fmt.Sprintf(messages.INVOKE_CONNECTION_FAILED, connectionTag), requestId))
-		return nil, errors.NewSkyflowError(errors.ErrorCodesEnum(errors.SdkErrorCode), common.AppendRequestId(fmt.Sprintf(messages.UNKNOWN_ERROR, connectionTag, string(data)), requestId))
+		return nil, errors.NewSkyflowError(errors.ErrorCodesEnum(errors.SdkErrorCode), common.AppendRequestId(fmt.Sprintf(common.UNPARSABLE_RESPONSE, connectionTag, res.StatusCode), requestId))
 	}
 	logger.Info(fmt.Sprintf(messages.INVOKE_CONNECTION_SUCCESS, connectionTag))
 	return result, nil

@@ -66,8 +66,7 @@ func (v *ConnectionController) prepare(ctx context.Context) (string, string, *er
 }
 
 // ResetToken drops the cached bearer token, so the next call generates a new one from the
-// current credentials. client.Connection calls it, so each call of it starts with a fresh
-// token, and so does a 401 response, so a rejected token isn't sent again.
+// current credentials. A 401 response calls it, so a rejected token isn't sent again.
 // It doesn't wait for a call in progress: the token is dropped when the next call prepares.
 func (v *ConnectionController) ResetToken() {
 	v.tokenStale.Store(true)

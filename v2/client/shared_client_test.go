@@ -220,7 +220,7 @@ var _ = Describe("Calls through a held service while the client is updated", fun
 		Expect(requests.Load()).To(Equal(int64(40)))
 	})
 
-	It("starts each call of Vault and Connection with a fresh token, as a new controller did", func() {
+	It("shares the cached token across calls of Vault and Connection", func() {
 		fresh := unexpiredToken()
 		client, err := NewSkyflow(
 			WithVaults(common.VaultConfig{VaultId: "v1", BaseVaultURL: server.URL}),
@@ -264,11 +264,12 @@ var _ = Describe("Calls through a held service while the client is updated", fun
 		Expect(vaultController.Token).To(Equal(cached))
 		Expect(connectionController.Token).To(Equal(cached))
 
-		// A new call of Vault or Connection drops it, and the next call generates a new one.
+		// A new call of Vault or Connection keeps it, so steady traffic doesn't keep
+		// invalidating the token and queueing calls behind new token requests.
 		query()
 		invoke()
-		Expect(vaultController.Token).To(Equal(fresh))
-		Expect(connectionController.Token).To(Equal(fresh))
+		Expect(vaultController.Token).To(Equal(cached))
+		Expect(connectionController.Token).To(Equal(cached))
 	})
 
 	It("hands out copies of configs, which don't change the client", func() {

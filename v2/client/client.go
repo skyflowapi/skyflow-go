@@ -174,9 +174,10 @@ func (s *Skyflow) Vault(vaultID ...string) (*vaultService, *error.SkyflowError) 
 	}
 	vaultService := s.vaultServices[config.VaultId]
 	// The service keeps one controller for its life, so every call made through the service
-	// shares its lock and config, and updates reach it in place. Each call of Vault starts
-	// with a fresh token, as when it built a new controller. The controller gets its own copy
-	// of the config: it changes its copy under its own lock, and the client its copy under mu.
+	// shares its lock, config and bearer token, and updates reach it in place. The token is
+	// renewed shortly before it expires and after the vault rejects it. The controller gets its
+	// own copy of the config: it changes its copy under its own lock, and the client its copy
+	// under mu.
 	if vaultService.controller == nil {
 		controllerConfig := *config
 		vaultService.controller = &controller.VaultController{
@@ -186,8 +187,6 @@ func (s *Skyflow) Vault(vaultID ...string) (*vaultService, *error.SkyflowError) 
 			CustomHeaders: s.customHeaders,
 			HttpConfig:    s.httpConfig,
 		}
-	} else {
-		vaultService.controller.ResetToken()
 	}
 	return vaultService, nil
 }
@@ -200,8 +199,8 @@ func (s *Skyflow) Connection(connectionId ...string) (*connectionService, *error
 		return nil, err
 	}
 	connectionService := s.connectionServices[config.ConnectionId]
-	// The service keeps one controller for its life, with its own copy of the config, and
-	// each call of Connection starts with a fresh token, as in Vault.
+	// The service keeps one controller for its life, with its own copy of the config and a
+	// shared bearer token, as in Vault.
 	if connectionService.controller == nil {
 		controllerConfig := *config
 		connectionService.controller = &controller.ConnectionController{
@@ -210,8 +209,6 @@ func (s *Skyflow) Connection(connectionId ...string) (*connectionService, *error
 			CommonCreds: s.credentials,
 			HttpConfig:  s.httpConfig,
 		}
-	} else {
-		connectionService.controller.ResetToken()
 	}
 	return connectionService, nil
 }

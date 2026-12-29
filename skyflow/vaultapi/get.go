@@ -255,7 +255,7 @@ func (g *GetApi) doRequest(ctx context.Context, records common.GetInput, options
 					var error = make(map[string]interface{})
 					var errorObj = make(map[string]interface{})
 					errorObj["code"] = "500"
-					errorObj["description"] = fmt.Sprintf(messages.UNKNOWN_ERROR, getTag, common.AppendRequestId(string(data), requestId))
+					errorObj["description"] = common.AppendRequestId(fmt.Sprintf(common.UNPARSABLE_RESPONSE, getTag, res.StatusCode), requestId)
 					error["error"] = errorObj
 					if singleRecord.Ids != nil {
 						error["ids"] = singleRecord.Ids
