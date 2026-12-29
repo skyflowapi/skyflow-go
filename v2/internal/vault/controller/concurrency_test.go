@@ -2,6 +2,8 @@ package controller_test
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/skyflowapi/skyflow-go/v2/internal/helpers"
 	. "github.com/skyflowapi/skyflow-go/v2/internal/vault/controller"
 	. "github.com/skyflowapi/skyflow-go/v2/utils/common"
 	skyflowError "github.com/skyflowapi/skyflow-go/v2/utils/error"
@@ -103,66 +106,67 @@ var _ = Describe("VaultController shared by concurrent calls", func() {
 	It("applies only the fields an update sets, except Env", func() {
 		vault := &VaultController{Config: &VaultConfig{
 			VaultId: "vaultID", ClusterId: "c1", BaseVaultUrl: "https://one.example.com", Env: SANDBOX,
-			Credentials: Credentials{ApiKey: "key"}, Timeout: time.Second, ConnectTimeout: 2 * time.Second,
-			ReadTimeout: 3 * time.Second, WriteTimeout: 4 * time.Second,
+			Credentials: Credentials{ApiKey: "key"},
 		}, Token: "kept"}
 
-		vault.ApplyConfigUpdate(VaultConfig{VaultId: "vaultID", Timeout: 5 * time.Second, WriteTimeout: 6 * time.Second})
+		vault.ApplyConfigUpdate(VaultConfig{VaultId: "vaultID"})
 		Expect(*vault.Config).To(Equal(VaultConfig{
 			VaultId: "vaultID", ClusterId: "c1", BaseVaultUrl: "https://one.example.com", Env: PROD,
-			Credentials: Credentials{ApiKey: "key"}, Timeout: 5 * time.Second, ConnectTimeout: 2 * time.Second,
-			ReadTimeout: 3 * time.Second, WriteTimeout: 6 * time.Second,
+			Credentials: Credentials{ApiKey: "key"},
 		}))
 		Expect(vault.Token).To(Equal("kept"))
 
-		vault.ApplyConfigUpdate(VaultConfig{VaultId: "vaultID", ConnectTimeout: 7 * time.Second, ReadTimeout: 8 * time.Second, ClusterId: "c2"})
+		vault.ApplyConfigUpdate(VaultConfig{VaultId: "vaultID", ClusterId: "c2"})
 		Expect(vault.Config.ClusterId).To(Equal("c2"))
 		Expect(vault.Config.BaseVaultUrl).To(BeEmpty())
-		Expect(vault.Config.ConnectTimeout).To(Equal(7 * time.Second))
-		Expect(vault.Config.ReadTimeout).To(Equal(8 * time.Second))
 
 		vault.ApplyConfigUpdate(VaultConfig{VaultId: "vaultID", BaseVaultURL: "https://two.example.com"}) //nolint:staticcheck // the deprecated field is still honoured
 		Expect(vault.Config.BaseVaultURL).To(Equal("https://two.example.com"))                            //nolint:staticcheck // the deprecated field is still honoured
 		Expect(vault.Config.BaseVaultUrl).To(BeEmpty())
 	})
 
-	Describe("timeouts", func() {
+	Describe("the default timeout", func() {
 		var server *httptest.Server
+		var previousTimeout time.Duration
 		BeforeEach(func() {
 			server = slowServer(time.Minute)
+			previousTimeout = helpers.DefaultCallTimeout
+			helpers.DefaultCallTimeout = 50 * time.Millisecond
 		})
 		AfterEach(func() {
+			helpers.DefaultCallTimeout = previousTimeout
 			server.Close()
 		})
 
-		run := func(vault *VaultController) (time.Duration, *skyflowError.SkyflowError) {
+		It("bounds a call whose context has no deadline, with the code such a failure always had", func() {
+			vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
 			start := time.Now()
 			_, err := vault.Query(context.Background(), query, QueryOptions{})
-			return time.Since(start), err
-		}
-
-		It("bounds a call with the vault's Timeout", func() {
-			elapsed, err := run(&VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}, Timeout: 50 * time.Millisecond}})
 			Expect(err).ToNot(BeNil())
-			Expect(elapsed).To(BeNumerically("<", 10*time.Second))
+			Expect(err.GetHttpCode()).To(Equal(string(skyflowError.INVALID_INPUT_CODE)))
+			Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
 		})
 
-		It("falls back to the client's HttpConfig", func() {
-			elapsed, err := run(&VaultController{
+		It("bounds a call with the client's Timeout instead of the default", func() {
+			helpers.DefaultCallTimeout = time.Minute
+			vault := &VaultController{
 				Config:     &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}},
 				HttpConfig: HttpConfig{Timeout: 50 * time.Millisecond},
-			})
+			}
+			start := time.Now()
+			_, err := vault.Query(context.Background(), query, QueryOptions{})
 			Expect(err).ToNot(BeNil())
-			Expect(elapsed).To(BeNumerically("<", 10*time.Second))
+			Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
 		})
 
-		It("prefers the vault's Timeout to the client's", func() {
-			elapsed, err := run(&VaultController{
-				Config:     &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}, Timeout: 50 * time.Millisecond},
-				HttpConfig: HttpConfig{Timeout: time.Minute},
-			})
+		It("leaves a call with its caller's deadline instead", func() {
+			vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			_, err := vault.Query(ctx, query, QueryOptions{})
 			Expect(err).ToNot(BeNil())
-			Expect(elapsed).To(BeNumerically("<", 10*time.Second))
+			Expect(time.Since(start)).To(BeNumerically(">=", 250*time.Millisecond))
 		})
 	})
 
@@ -275,6 +279,19 @@ var _ = Describe("ConnectionController shared by concurrent calls", func() {
 		Expect(err).ToNot(BeNil())
 		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
 	})
+
+	It("bounds a call with the default timeout", func() {
+		server := slowServer(time.Minute)
+		defer server.Close()
+		previousTimeout := helpers.DefaultCallTimeout
+		helpers.DefaultCallTimeout = 50 * time.Millisecond
+		defer func() { helpers.DefaultCallTimeout = previousTimeout }()
+		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL}}
+		start := time.Now()
+		_, err := connection.Invoke(context.Background(), request)
+		Expect(err).ToNot(BeNil())
+		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
+	})
 })
 
 var _ = Describe("Token preparation with the call's context", func() {
@@ -314,7 +331,7 @@ var _ = Describe("Token preparation with the call's context", func() {
 
 	expectCancelled := func(err *skyflowError.SkyflowError) {
 		Expect(err).ToNot(BeNil())
-		Expect(err.GetHttpCode()).To(Equal(string(skyflowError.REQUEST_CANCELLED)))
+		Expect(err.GetHttpCode()).To(Equal(string(skyflowError.INVALID_INPUT_CODE)))
 		Expect(err.GetMessage()).To(ContainSubstring(skyflowError.BEARER_TOKEN_CANCELLED))
 	}
 
@@ -355,7 +372,7 @@ var _ = Describe("Token preparation with the call's context", func() {
 		Expect(err).ToNot(BeNil())
 		// The request itself refuses the nil context, as it did before the lock.
 		Expect(err.GetMessage()).To(ContainSubstring("nil Context"))
-		Expect(err.GetHttpCode()).NotTo(Equal(string(skyflowError.REQUEST_CANCELLED)))
+		Expect(err.GetMessage()).NotTo(ContainSubstring(skyflowError.BEARER_TOKEN_CANCELLED))
 	})
 
 	It("returns a panic while preparing a call as an error, and frees the lock", func() {
@@ -511,5 +528,226 @@ var _ = Describe("UploadFile through the per-call client", func() {
 		Expect(err.GetHttpCode()).To(Equal("400"))
 		Expect(err.GetMessage()).To(ContainSubstring("bad column"))
 		Expect(err.GetRequestId()).To(Equal("req-1"))
+	})
+})
+
+// tokenExpiringIn returns an unsigned JWT that expires after d. The SDK reads its expiry
+// without checking the signature, and the test servers accept any token.
+func tokenExpiringIn(d time.Duration, subject string) string {
+	encode := base64.RawURLEncoding.EncodeToString
+	header := encode([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	payload := encode([]byte(fmt.Sprintf(`{"exp":%d,"sub":%q}`, time.Now().Add(d).Unix(), subject)))
+	return header + "." + payload + ".unsigned"
+}
+
+var _ = Describe("Token preparation failures and renewal", func() {
+	query := QueryRequest{Query: "SELECT * FROM persons"}
+	var original func(*VaultController, map[CustomHeaderKey]string) *skyflowError.SkyflowError
+	BeforeEach(func() {
+		original = CreateRequestClientFunc
+	})
+	AfterEach(func() {
+		CreateRequestClientFunc = original
+	})
+
+	It("fails calls that waited for a failed token request together, without a request each", func() {
+		var requests atomic.Int32
+		started := make(chan struct{})
+		release := make(chan struct{})
+		CreateRequestClientFunc = func(*VaultController, map[CustomHeaderKey]string) *skyflowError.SkyflowError {
+			if requests.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return skyflowError.NewSkyflowError(skyflowError.SERVER, "token endpoint unavailable")
+		}
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID"}}
+
+		errs := make(chan *skyflowError.SkyflowError, 5)
+		call := func() {
+			_, err := vault.Query(context.Background(), query, QueryOptions{})
+			errs <- err
+		}
+		go call()
+		<-started
+		for i := 0; i < 4; i++ {
+			go call()
+		}
+		time.Sleep(100 * time.Millisecond) // lets the four start waiting for the lock
+		close(release)
+		for i := 0; i < 5; i++ {
+			err := <-errs
+			Expect(err).ToNot(BeNil())
+			Expect(err.GetMessage()).To(ContainSubstring("token endpoint unavailable"))
+		}
+		Expect(requests.Load()).To(Equal(int32(1)))
+
+		// A call that starts after the failure tries again.
+		go call()
+		Expect((<-errs).GetMessage()).To(ContainSubstring("token endpoint unavailable"))
+		Expect(requests.Load()).To(Equal(int32(2)))
+	})
+
+	It("lets a call that waited try again when the credentials changed meanwhile", func() {
+		var requests atomic.Int32
+		started := make(chan struct{})
+		release := make(chan struct{})
+		CreateRequestClientFunc = func(*VaultController, map[CustomHeaderKey]string) *skyflowError.SkyflowError {
+			if requests.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return skyflowError.NewSkyflowError(skyflowError.SERVER, "token endpoint unavailable")
+		}
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID"}}
+		errs := make(chan *skyflowError.SkyflowError, 2)
+		call := func() {
+			_, err := vault.Query(context.Background(), query, QueryOptions{})
+			errs <- err
+		}
+		go call()
+		<-started
+		// Calls waiting for the lock get it in the order they started waiting: the update
+		// first, then the second call.
+		updated := make(chan struct{})
+		go func() {
+			vault.SetCommonCredentials(&Credentials{ApiKey: "sky-new"})
+			close(updated)
+		}()
+		time.Sleep(50 * time.Millisecond)
+		go call()
+		time.Sleep(50 * time.Millisecond)
+		close(release)
+		<-errs
+		<-errs
+		<-updated
+		// The second call didn't take the failure, from the old credentials, as its own.
+		Expect(requests.Load()).To(Equal(int32(2)))
+	})
+
+	It("bounds the wait for the token by the call's timeout", func() {
+		release := make(chan struct{})
+		returned := make(chan struct{})
+		// The token request keeps running after the call gives up: it is let finish before
+		// AfterEach restores CreateRequestClientFunc.
+		defer func() {
+			close(release)
+			<-returned
+		}()
+		CreateRequestClientFunc = func(*VaultController, map[CustomHeaderKey]string) *skyflowError.SkyflowError {
+			defer close(returned)
+			<-release
+			return nil
+		}
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID"}, HttpConfig: HttpConfig{Timeout: 100 * time.Millisecond}}
+		start := time.Now()
+		_, err := vault.Query(context.Background(), query, QueryOptions{})
+		Expect(err).ToNot(BeNil())
+		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
+		Expect(time.Since(start)).To(BeNumerically("<", 2*time.Second))
+	})
+
+	Describe("with the real request client", func() {
+		var status atomic.Int32
+		var server *httptest.Server
+		BeforeEach(func() {
+			CreateRequestClientFunc = CreateRequestClient
+			status.Store(http.StatusOK)
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(int(status.Load()))
+				if status.Load() == http.StatusOK {
+					_, _ = w.Write([]byte(`{"records":[]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"error":{"grpc_code":16,"http_code":401,"http_status":"Unauthorized","message":"bad token","details":[]}}`))
+			}))
+		})
+		AfterEach(func() {
+			server.Close()
+		})
+
+		It("generates a new token once a call gets a 401", func() {
+			fresh := tokenExpiringIn(time.Hour, "fresh")
+			cached := tokenExpiringIn(time.Hour, "cached")
+			vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL}, CommonCreds: &Credentials{Token: fresh}, Token: cached}
+
+			_, err := vault.Query(context.Background(), query, QueryOptions{})
+			Expect(err).To(BeNil())
+			Expect(vault.Token).To(Equal(cached))
+
+			status.Store(http.StatusUnauthorized)
+			_, err = vault.Query(context.Background(), query, QueryOptions{})
+			Expect(err).ToNot(BeNil())
+			Expect(err.GetHttpCode()).To(Equal("401"))
+
+			status.Store(http.StatusOK)
+			_, err = vault.Query(context.Background(), query, QueryOptions{})
+			Expect(err).To(BeNil())
+			Expect(vault.Token).To(Equal(fresh))
+		})
+
+		It("renews a cached token that expires within two minutes", func() {
+			fresh := tokenExpiringIn(time.Hour, "fresh")
+			vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL}, CommonCreds: &Credentials{Token: fresh}, Token: tokenExpiringIn(time.Minute, "expiring")}
+			_, err := vault.Query(context.Background(), query, QueryOptions{})
+			Expect(err).To(BeNil())
+			Expect(vault.Token).To(Equal(fresh))
+		})
+	})
+})
+
+var _ = Describe("Connection call failures", func() {
+	request := InvokeConnectionRequest{Method: POST, Body: map[string]interface{}{"data": "test"}, PathParams: map[string]string{"card": "4111111111111111"}}
+	var original func(*ConnectionController) *skyflowError.SkyflowError
+	var generated atomic.Int32
+	BeforeEach(func() {
+		original = SetBearerTokenForConnectionControllerFunc
+		generated.Store(0)
+		SetBearerTokenForConnectionControllerFunc = func(v *ConnectionController) *skyflowError.SkyflowError {
+			if v.Token == "" {
+				generated.Add(1)
+				v.Token = "token"
+			}
+			return nil
+		}
+	})
+	AfterEach(func() {
+		SetBearerTokenForConnectionControllerFunc = original
+	})
+
+	It("leaves the URL out of a transport error and keeps the cause", func() {
+		previousTimeout := helpers.DefaultCallTimeout
+		helpers.DefaultCallTimeout = 50 * time.Millisecond
+		defer func() { helpers.DefaultCallTimeout = previousTimeout }()
+		server := slowServer(time.Minute)
+		defer server.Close()
+		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL + "/{card}"}}
+		_, err := connection.Invoke(context.Background(), request)
+		Expect(err).ToNot(BeNil())
+		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
+		Expect(err.GetMessage()).ToNot(ContainSubstring("4111111111111111"))
+		Expect(err.GetMessage()).ToNot(ContainSubstring(server.URL))
+	})
+
+	It("generates a new token once a call gets a 401", func() {
+		var status atomic.Int32
+		status.Store(http.StatusUnauthorized)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(int(status.Load()))
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer server.Close()
+		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL}}
+		_, _ = connection.Invoke(context.Background(), request)
+		Expect(generated.Load()).To(Equal(int32(1)))
+		status.Store(http.StatusOK)
+		_, err := connection.Invoke(context.Background(), request)
+		Expect(err).To(BeNil())
+		Expect(generated.Load()).To(Equal(int32(2)))
+		_, err = connection.Invoke(context.Background(), request)
+		Expect(err).To(BeNil())
+		Expect(generated.Load()).To(Equal(int32(2)))
 	})
 })

@@ -5,7 +5,6 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/skyflowapi/skyflow-go/v2/internal/helpers"
 	"github.com/skyflowapi/skyflow-go/v2/internal/validation"
 	"github.com/skyflowapi/skyflow-go/v2/internal/vault/controller"
 	vaultutils "github.com/skyflowapi/skyflow-go/v2/utils/common"
@@ -25,6 +24,11 @@ type Skyflow struct {
 	// mu guards the maps and client-level settings above, so a client can be shared by
 	// goroutines that call vaults while others add, update or remove configs.
 	mu sync.RWMutex
+	// updateMu makes updates reach the controllers in the order they changed the client.
+	// An update changes the client under mu, then releases mu before it passes the change to
+	// the controllers: a controller can be busy with a token request for up to a call's
+	// timeout, and other goroutines must still be able to use the client meanwhile.
+	updateMu sync.Mutex
 }
 
 type Option func(*Skyflow) *error.SkyflowError
@@ -137,9 +141,8 @@ func WithLogLevel(logLevel logger.LogLevel) Option {
 	}
 }
 
-// WithHttpConfig sets client-level timeouts for vault, Detect and connection calls. A
-// timeout set on a VaultConfig wins over the one here for that vault's calls. Returns an
-// error if a timeout is negative.
+// WithHttpConfig sets client-level timeouts for vault, Detect and connection calls. Returns
+// an error if a timeout is negative. See HttpConfig for what each one bounds.
 func WithHttpConfig(httpConfig vaultutils.HttpConfig) Option {
 	return func(s *Skyflow) *error.SkyflowError {
 		if err := validation.ValidateHttpConfig(httpConfig); err != nil {
@@ -170,16 +173,21 @@ func (s *Skyflow) Vault(vaultID ...string) (*vaultService, *error.SkyflowError) 
 		return nil, err
 	}
 	vaultService := s.vaultServices[config.VaultId]
-	// The service keeps one controller for its life: every call made through the service
-	// shares its lock, its config and its cached token. Updates reach it in place.
+	// The service keeps one controller for its life, so every call made through the service
+	// shares its lock and config, and updates reach it in place. Each call of Vault starts
+	// with a fresh token, as when it built a new controller. The controller gets its own copy
+	// of the config: it changes its copy under its own lock, and the client its copy under mu.
 	if vaultService.controller == nil {
-		vaultService.setController(&controller.VaultController{
-			Config:        config,
+		controllerConfig := *config
+		vaultService.controller = &controller.VaultController{
+			Config:        &controllerConfig,
 			Loglevel:      &s.logLevel,
 			CommonCreds:   s.credentials,
 			CustomHeaders: s.customHeaders,
 			HttpConfig:    s.httpConfig,
-		})
+		}
+	} else {
+		vaultService.controller.ResetToken()
 	}
 	return vaultService, nil
 }
@@ -192,14 +200,18 @@ func (s *Skyflow) Connection(connectionId ...string) (*connectionService, *error
 		return nil, err
 	}
 	connectionService := s.connectionServices[config.ConnectionId]
-	// The service keeps one controller for its life, as in Vault.
+	// The service keeps one controller for its life, with its own copy of the config, and
+	// each call of Connection starts with a fresh token, as in Vault.
 	if connectionService.controller == nil {
-		connectionService.setController(&controller.ConnectionController{
-			Config:      config,
+		controllerConfig := *config
+		connectionService.controller = &controller.ConnectionController{
+			Config:      &controllerConfig,
 			Loglevel:    &s.logLevel,
 			CommonCreds: s.credentials,
 			HttpConfig:  s.httpConfig,
-		})
+		}
+	} else {
+		connectionService.controller.ResetToken()
 	}
 	return connectionService, nil
 }
@@ -247,11 +259,17 @@ func (s *Skyflow) GetConnectionConfig(connId string) (*vaultutils.ConnectionConf
 	return &copied, nil
 }
 
-// GetSkyflowCredentials returns the client-level credentials, or nil if none are set.
+// GetSkyflowCredentials returns a copy of the client-level credentials, or nil if none are
+// set. Changing the copy doesn't change the client: use UpdateSkyflowCredentials. See
+// copyContext for which Credentials.Context values are copied.
 func (s *Skyflow) GetSkyflowCredentials() *vaultutils.Credentials {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.credentials
+	if s.credentials == nil {
+		return nil
+	}
+	copied := copyCredentials(*s.credentials)
+	return &copied
 }
 
 // UpdateLogLevel changes the log level for the client.
@@ -273,69 +291,98 @@ func (s *Skyflow) UpdateLogLevel(logLevel logger.LogLevel) {
 	logger.Info(fmt.Sprintf(logs.CURRENT_LOG_LEVEL, logLevel))
 }
 
+// UpdateSkyflowCredentials sets or replaces the client-level credentials and passes them to
+// every vault and connection in use. Returns an error if the credentials are invalid.
 func (s *Skyflow) UpdateSkyflowCredentials(credentials vaultutils.Credentials) *error.SkyflowError {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	err := validation.ValidateCredentials(credentials)
-	if err != nil {
+	return s.setCredentials(credentials)
+}
+
+// setCredentials validates credentials, stores them as the client-level credentials and
+// passes them to the controllers, after releasing mu.
+func (s *Skyflow) setCredentials(credentials vaultutils.Credentials) *error.SkyflowError {
+	if err := validation.ValidateCredentials(credentials); err != nil {
 		return err
 	}
-	s.credentials = &credentials
-	if (s.vaultServices != nil) && (len(s.vaultServices) > 0) {
-		for _, vService := range s.vaultServices {
-			if vService.controller != nil {
-				vService.controller.SetCommonCredentials(&credentials)
-			}
-		}
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	vaults, connections := s.storeCredentials(&credentials)
+	for _, vaultController := range vaults {
+		vaultController.SetCommonCredentials(&credentials)
 	}
-	s.syncDetect()
-	if (s.connectionServices != nil) && (len(s.connectionServices) > 0) {
-		for _, cService := range s.connectionServices {
-			if cService.controller != nil {
-				cService.controller.SetCommonCredentials(&credentials)
-			}
-		}
+	for _, connectionController := range connections {
+		connectionController.SetCommonCredentials(&credentials)
 	}
 	return nil
+}
+
+// storeCredentials sets the client-level credentials under mu, for Detect too, and returns
+// the vault and connection controllers to pass them to.
+func (s *Skyflow) storeCredentials(credentials *vaultutils.Credentials) ([]*controller.VaultController, []*controller.ConnectionController) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.credentials = credentials
+	s.syncDetect()
+	var vaults []*controller.VaultController
+	for _, service := range s.vaultServices {
+		if service.controller != nil {
+			vaults = append(vaults, service.controller)
+		}
+	}
+	var connections []*controller.ConnectionController
+	for _, service := range s.connectionServices {
+		if service.controller != nil {
+			connections = append(connections, service.controller)
+		}
+	}
+	return vaults, connections
 }
 
 // UpdateVaultConfig updates the credentials, cluster ID, or environment of an existing vault config.
 // Returns an error if vaultId is empty or the config is not registered.
 func (s *Skyflow) UpdateVaultConfig(updatedConfig vaultutils.VaultConfig) *error.SkyflowError {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	logger.Info(logs.VALIDATING_VAULT_CONFIG)
-	e := validation.ValidateUpdateVaultConfig(updatedConfig)
-	if e != nil {
-		return e
+	if err := validation.ValidateUpdateVaultConfig(updatedConfig); err != nil {
+		return err
 	}
-	vaultSvc, vaultExists := s.vaultServices[updatedConfig.VaultId]
-	detectSvc, detectExists := s.detectServices[updatedConfig.VaultId]
-	if !vaultExists && !detectExists {
-		logger.Error(fmt.Sprintf(logs.VAULT_CONFIG_DOES_NOT_EXIST, updatedConfig.VaultId))
-		return error.NewSkyflowError(error.ErrorCodesEnum(error.INVALID_INPUT_CODE), error.VAULT_ID_NOT_IN_CONFIG_LIST)
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	vaultController, err := s.storeVaultConfigUpdate(updatedConfig)
+	if err != nil {
+		return err
 	}
-
-	// A vault service with a controller shares its config with that controller, which
-	// updates it in place under its own lock, so a call in flight never sees a half-applied
-	// update. Without a controller, the merged config is what Vault builds one from.
-	if vaultExists {
-		if vaultSvc.controller != nil {
-			vaultSvc.controller.ApplyConfigUpdate(updatedConfig)
-		} else {
-			vaultSvc.config = mergeVaultConfig(updatedConfig, vaultSvc.config)
-		}
-	}
-	// Merge the update into the detect service's config
-	if detectExists {
-		s.updateDetect(detectSvc, updatedConfig)
-		detectSvc.config = mergeVaultConfig(updatedConfig, detectSvc.config)
+	// The controller merges the update into its own copy under its own lock, by the same
+	// rules as mergeVaultConfig, so a call in flight never sees a half-applied update.
+	if vaultController != nil {
+		vaultController.ApplyConfigUpdate(updatedConfig)
 	}
 	return nil
 }
 
-// mergeVaultConfig returns updated, with the credentials, cluster ID, base vault URL and
-// timeouts of current wherever updated leaves them unset. Env is always taken from updated. The stored
+// storeVaultConfigUpdate merges an update into the client's configs of the vault, its Detect
+// one included, under mu. It returns the vault's controller, if it has one, to pass the update to.
+func (s *Skyflow) storeVaultConfigUpdate(updatedConfig vaultutils.VaultConfig) (*controller.VaultController, *error.SkyflowError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	vaultSvc, vaultExists := s.vaultServices[updatedConfig.VaultId]
+	detectSvc, detectExists := s.detectServices[updatedConfig.VaultId]
+	if !vaultExists && !detectExists {
+		logger.Error(fmt.Sprintf(logs.VAULT_CONFIG_DOES_NOT_EXIST, updatedConfig.VaultId))
+		return nil, error.NewSkyflowError(error.ErrorCodesEnum(error.INVALID_INPUT_CODE), error.VAULT_ID_NOT_IN_CONFIG_LIST)
+	}
+	var vaultController *controller.VaultController
+	if vaultExists {
+		vaultSvc.config = mergeVaultConfig(updatedConfig, vaultSvc.config)
+		vaultController = vaultSvc.controller
+	}
+	if detectExists {
+		s.updateDetect(detectSvc, updatedConfig)
+		detectSvc.config = mergeVaultConfig(updatedConfig, detectSvc.config)
+	}
+	return vaultController, nil
+}
+
+// mergeVaultConfig returns updated, with the credentials, cluster ID and base vault URL of
+// current wherever updated leaves them unset. Env is always taken from updated. The stored
 // URL is kept only when updated sets neither a URL nor a cluster ID: a URL takes precedence
 // over a cluster ID, so keeping it would make an update to another cluster have no effect.
 func mergeVaultConfig(updated vaultutils.VaultConfig, current *vaultutils.VaultConfig) *vaultutils.VaultConfig {
@@ -350,7 +397,6 @@ func mergeVaultConfig(updated vaultutils.VaultConfig, current *vaultutils.VaultC
 		if updated.ClusterId == "" {
 			updated.ClusterId = current.ClusterId
 		}
-		helpers.KeepUnsetTimeouts(&updated, *current)
 	}
 	return &updated
 }
@@ -358,25 +404,35 @@ func mergeVaultConfig(updated vaultutils.VaultConfig, current *vaultutils.VaultC
 // UpdateConnectionConfig updates the credentials or URL of an existing connection config.
 // Returns an error if connectionId is empty or the config is not registered.
 func (s *Skyflow) UpdateConnectionConfig(updatedConfig vaultutils.ConnectionConfig) *error.SkyflowError {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	logger.Info(logs.VALIDATING_CONNECTION_CONFIG)
-	err := validation.ValidateUpdateConnectionConfig(updatedConfig)
+	if err := validation.ValidateUpdateConnectionConfig(updatedConfig); err != nil {
+		return err
+	}
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	connectionController, err := s.storeConnectionConfigUpdate(updatedConfig)
 	if err != nil {
 		return err
 	}
-	if _, exists := s.connectionServices[updatedConfig.ConnectionId]; !exists {
-		logger.Error(fmt.Sprintf(logs.CONNECTION_CONFIG_DOES_NOT_EXIST, updatedConfig.ConnectionId))
-		return error.NewSkyflowError(error.ErrorCodesEnum(error.INVALID_INPUT_CODE), error.CONNECTION_ID_NOT_IN_CONFIG_LIST)
-	}
-	// As in UpdateVaultConfig: the controller, when there is one, owns the config.
-	connSvc := s.connectionServices[updatedConfig.ConnectionId]
-	if connSvc.controller != nil {
-		connSvc.controller.ApplyConfigUpdate(updatedConfig)
-	} else {
-		connSvc.config = mergeConnectionConfig(updatedConfig, connSvc.config)
+	// As in UpdateVaultConfig: the controller merges the update into its own copy.
+	if connectionController != nil {
+		connectionController.ApplyConfigUpdate(updatedConfig)
 	}
 	return nil
+}
+
+// storeConnectionConfigUpdate merges an update into the client's config of the connection
+// under mu. It returns the connection's controller, if it has one, to pass the update to.
+func (s *Skyflow) storeConnectionConfigUpdate(updatedConfig vaultutils.ConnectionConfig) (*controller.ConnectionController, *error.SkyflowError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	connSvc, exists := s.connectionServices[updatedConfig.ConnectionId]
+	if !exists {
+		logger.Error(fmt.Sprintf(logs.CONNECTION_CONFIG_DOES_NOT_EXIST, updatedConfig.ConnectionId))
+		return nil, error.NewSkyflowError(error.ErrorCodesEnum(error.INVALID_INPUT_CODE), error.CONNECTION_ID_NOT_IN_CONFIG_LIST)
+	}
+	connSvc.config = mergeConnectionConfig(updatedConfig, connSvc.config)
+	return connSvc.controller, nil
 }
 
 // mergeConnectionConfig returns a copy of current with the credentials and URL of updated
@@ -437,31 +493,7 @@ func (s *Skyflow) AddVaultConfig(config vaultutils.VaultConfig) *error.SkyflowEr
 
 // AddSkyflowCredentials sets or replaces client-level credentials and propagates them to all active controllers.
 func (s *Skyflow) AddSkyflowCredentials(config vaultutils.Credentials) *error.SkyflowError {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	err := validation.ValidateCredentials(config)
-	if err != nil {
-		return err
-	}
-	s.credentials = &config
-
-	if (s.vaultServices != nil) && (len(s.vaultServices) > 0) {
-		for _, vService := range s.vaultServices {
-			if vService.controller != nil {
-				vService.controller.SetCommonCredentials(&config)
-			}
-		}
-	}
-	s.syncDetect()
-	if (s.connectionServices != nil) && (len(s.connectionServices) > 0) {
-		for _, cService := range s.connectionServices {
-			if cService.controller != nil {
-				cService.controller.SetCommonCredentials(&config)
-			}
-		}
-	}
-
-	return nil
+	return s.setCredentials(config)
 }
 
 // AddConnectionConfig registers a new connection config with the client.

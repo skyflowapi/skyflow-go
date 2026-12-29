@@ -2507,11 +2507,15 @@ fmt.Println("Current log level:", *level)
 
 ### Timeouts
 
-Every vault, Detect and connection call is bounded by a timeout. By default, a call that hasn't finished after 60 seconds fails. Set your own timeouts for the whole client with `client.WithHttpConfig`, or for one vault on its `VaultConfig`. A timeout set on a vault wins over the client's for that vault's calls, and a timeout left at zero falls back to the next level.
+By default, a vault call whose context has no deadline fails if it hasn't finished after 60 seconds, and so does a connection call. The time includes getting a bearer token. To give a vault call more time, or less, you can pass a context with a deadline, for example from `context.WithTimeout`: the call then uses that deadline instead.
+
+A call that fails without a response, for example because it timed out, returns a `SkyflowError` whose cause you can check with `errors.Is`, for example `errors.Is(err, context.DeadlineExceeded)`. A vault call that timed out may still have been applied, such as an insert.
+
+To change the timeouts for the whole client, use `client.WithHttpConfig`. Every field is optional, and a field left at zero keeps its default.
 
 | Field | Bounds |
 |-------|--------|
-| `Timeout` | The whole call. Detect calls are retried, and the retries count against it. Default 60 seconds. |
+| `Timeout` | A whole vault or connection call whose context has no deadline, instead of the 60 second default. A Detect call, retries included. |
 | `ConnectTimeout` | Opening a connection, per attempt. No default. |
 | `ReadTimeout` | The wait for the server to start responding once the request is sent, per attempt. No default. |
 | `WriteTimeout` | Each write of the request to the connection, per attempt. No default. |
@@ -2529,17 +2533,16 @@ skyflowClient, err := client.NewSkyflow(
     VaultId:   "<VAULT_ID>",
     ClusterId: "<CLUSTER_ID>",
     Env:       common.PROD,
-    Timeout:   2 * time.Minute, // this vault's calls, e.g. large file uploads
   }),
   client.WithCredentials(common.Credentials{ApiKey: "<API_KEY>"}),
   client.WithHttpConfig(common.HttpConfig{
-    Timeout:        30 * time.Second, // every other call
+    Timeout:        2 * time.Minute,
     ConnectTimeout: 5 * time.Second,
   }),
 )
 ```
 
-Connection calls use the client's `HttpConfig`. A negative timeout is rejected with a `SkyflowError`. `UpdateVaultConfig` changes only the timeouts the update sets. Vault and connection calls are not retried.
+A negative timeout is rejected with a `SkyflowError`. Vault and connection calls are sent with `http.DefaultClient`, so the settings your application gives it still apply. When you set `ConnectTimeout`, `ReadTimeout` or `WriteTimeout`, they are sent with the SDK's own client instead, which uses the proxy and TLS settings of `http.DefaultTransport`. Vault and connection calls are not retried. They follow a redirect only to an `https` URL on the same host: any other redirect is returned as the response, so your credentials and data are never sent to another host or over plain `http`.
 
 ---
 

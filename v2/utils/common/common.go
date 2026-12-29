@@ -47,7 +47,9 @@ type SignedDataTokensOptions struct {
 	LogLevel   logger.LogLevel
 }
 
-// VaultConfig identifies a vault and how to reach and authenticate to it.
+// VaultConfig identifies a vault and how to reach and authenticate to it. It has no timeout or
+// retry settings: calls use the client's HttpConfig, set with client.WithHttpConfig, else the
+// SDK's defaults.
 type VaultConfig struct {
 	VaultId   string
 	ClusterId string
@@ -58,22 +60,15 @@ type VaultConfig struct {
 	BaseVaultURL string
 	Env          Env
 	Credentials  Credentials
-	// Optional timeouts for this vault's calls, Detect calls included. A zero value means
-	// "not set": the client's HttpConfig applies, then the SDK default. See HttpConfig for
-	// what each one bounds.
-	Timeout        time.Duration
-	ConnectTimeout time.Duration
-	ReadTimeout    time.Duration
-	WriteTimeout   time.Duration
 }
 
-// HttpConfig holds client-level call timeouts, set with client.WithHttpConfig. They apply
-// to vault, Detect and connection calls. A timeout set on a VaultConfig wins over the one
-// here for that vault's calls. A zero value means "not set": the SDK default applies, which
-// is a 60 second Timeout and no per-attempt limit.
+// HttpConfig holds client-level call timeouts, set with client.WithHttpConfig. A zero value
+// means "not set". With none set, a vault or connection call whose context has no deadline
+// fails after 60 seconds.
 type HttpConfig struct {
-	// Timeout bounds the whole call. Detect calls are retried, and the retries count
-	// against it.
+	// Timeout bounds a whole vault or connection call whose context has no deadline,
+	// bearer token included, instead of the 60 second default. A deadline on the call's context is used instead,
+	// whether shorter or longer. A Detect call is bounded by Timeout, retries included.
 	Timeout time.Duration
 	// ConnectTimeout bounds opening a connection, per attempt.
 	ConnectTimeout time.Duration

@@ -36,6 +36,7 @@ Pass `Option` values to `NewSkyflow` to configure the client.
 | `WithCredentials(credentials Credentials) Option` | Set client-level credentials applied when a vault or connection config does not specify its own. |
 | `WithLogLevel(logLevel LogLevel) Option` | Set the initial log level. See [`LogLevel`](#loglevel). |
 | `WithCustomHeaders(headers map[CustomHeaderKey]string) Option` | Set client-level custom headers sent with every request. See [`CustomHeaderKey`](#customheaderkey). |
+| `WithHttpConfig(httpConfig HttpConfig) Option` | Set timeouts for vault, Detect and connection calls. Returns an error if a timeout is negative. See [`HttpConfig`](#httpconfig). |
 
 ```go
 import (
@@ -72,16 +73,16 @@ All mutating methods return `*SkyflowError` (nil on success) unless the table no
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `AddVaultConfig(VaultConfig)` | `*SkyflowError` | Add a vault after initialization. |
-| `GetVaultConfig(vaultId string)` | `(*VaultConfig, *SkyflowError)` | Retrieve a vault configuration by ID. |
-| `UpdateVaultConfig(VaultConfig)` | `*SkyflowError` | Replace an existing vault configuration (matched by `VaultId`). |
+| `GetVaultConfig(vaultId string)` | `(*VaultConfig, *SkyflowError)` | Get a copy of a vault configuration by ID. Changing the copy doesn't change the client: use `UpdateVaultConfig`. |
+| `UpdateVaultConfig(VaultConfig)` | `*SkyflowError` | Update an existing vault configuration, matched by `VaultId`. Fields left empty keep their values, except `Env`, which is always applied. A cluster ID without a URL clears a stored URL. |
 | `RemoveVaultConfig(vaultId string)` | `*SkyflowError` | Remove a vault configuration. |
 | `AddConnectionConfig(ConnectionConfig)` | `*SkyflowError` | Add a connection after initialization. |
-| `GetConnectionConfig(connId string)` | `(*ConnectionConfig, *SkyflowError)` | Retrieve a connection configuration by ID. |
-| `UpdateConnectionConfig(ConnectionConfig)` | `*SkyflowError` | Replace an existing connection configuration. |
+| `GetConnectionConfig(connId string)` | `(*ConnectionConfig, *SkyflowError)` | Get a copy of a connection configuration by ID. Changing the copy doesn't change the client: use `UpdateConnectionConfig`. |
+| `UpdateConnectionConfig(ConnectionConfig)` | `*SkyflowError` | Update an existing connection configuration, matched by `ConnectionId`. Fields left empty keep their values. |
 | `RemoveConnectionConfig(connectionId string)` | `*SkyflowError` | Remove a connection configuration. |
 | `AddSkyflowCredentials(Credentials)` | `*SkyflowError` | Set client-level credentials. |
 | `UpdateSkyflowCredentials(Credentials)` | `*SkyflowError` | Replace client-level credentials. |
-| `GetSkyflowCredentials()` | `*Credentials` | Get the current client-level credentials. |
+| `GetSkyflowCredentials()` | `*Credentials` | Get a copy of the client-level credentials, or nil if none are set. Changing the copy doesn't change the client: use `UpdateSkyflowCredentials`. |
 | `GetLoglevel()` | `*LogLevel` | Get the current log level. |
 | `UpdateLogLevel(LogLevel)` | — | Change the log level at runtime. |
 
@@ -134,6 +135,17 @@ level := skyflowClient.GetLoglevel()
 | `CredentialsString` | `string` | Service account credentials as a JSON string. |
 | `Roles` | `[]string` | _(optional)_ Role IDs to scope the generated bearer token. |
 | `Context` | `interface{}` | _(optional)_ Context value embedded in the bearer token for context-aware authorization. |
+
+### `HttpConfig`
+
+`github.com/skyflowapi/skyflow-go/v2/utils/common` — passed to `WithHttpConfig()`. Every field is optional: a field left at zero keeps its default. A negative value is rejected.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `Timeout` | `time.Duration` | Bounds a whole vault or connection call whose context has no deadline, bearer token included. Default: 60 seconds. A deadline on the call's context is used instead. Bounds a Detect call, retries included. |
+| `ConnectTimeout` | `time.Duration` | Bounds opening a connection, per attempt. No default. |
+| `ReadTimeout` | `time.Duration` | Bounds the wait for the server to start responding once the request is sent, per attempt. No default. |
+| `WriteTimeout` | `time.Duration` | Bounds each write of the request to the connection, per attempt. No default. |
 
 ---
 

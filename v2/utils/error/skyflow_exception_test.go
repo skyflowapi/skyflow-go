@@ -1,9 +1,11 @@
 package errors_test
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -54,5 +56,17 @@ var _ = Describe("SkyflowError", func() {
 		Expect(err.GetHttpCode()).To(Equal("400"))
 		Expect(err.GetMessage()).To(ContainSubstring("Invalid request"))
 		Expect(err.GetRequestId()).To(Equal("req-2"))
+	})
+})
+
+var _ = Describe("SkyflowErrorApi for a call that got no response", func() {
+	It("keeps the transport error as its cause and leaves out the URL", func() {
+		transport := &url.Error{Op: "Post", URL: "https://vault.example.com/v1/vaults/v1?column_values=4111111111111111", Err: context.DeadlineExceeded}
+		err := skyflowError.SkyflowErrorApi(transport, http.Header{})
+		Expect(err.GetHttpCode()).To(Equal("400"))
+		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
+		Expect(err.GetMessage()).To(ContainSubstring("context deadline exceeded"))
+		Expect(err.GetMessage()).ToNot(ContainSubstring("4111111111111111"))
+		Expect(err.GetMessage()).ToNot(ContainSubstring("vault.example.com"))
 	})
 })

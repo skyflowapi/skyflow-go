@@ -1,7 +1,9 @@
 package errors
 
 import (
+	"errors"
 	"net/http"
+	"net/url"
 
 	ce "github.com/skyflowapi/skyflow-go/common/errors"
 )
@@ -19,6 +21,14 @@ func SkyflowApiError(responseHeaders http.Response) *SkyflowError {
 	return ce.SkyflowApiError(responseHeaders)
 }
 
-func SkyflowErrorApi(error error, header http.Header) *SkyflowError {
-	return ce.SkyflowErrorApi(error, header)
+// SkyflowErrorApi builds the error of a failed API call. A call that got no response, such
+// as one that timed out, keeps the transport error as its cause, so callers can match it
+// with errors.Is, e.g. context.DeadlineExceeded. Its message leaves out the request URL,
+// whose path and query can hold sensitive values.
+func SkyflowErrorApi(err error, header http.Header) *SkyflowError {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return ce.NewSkyflowErrorWithCause(INVALID_INPUT_CODE, urlErr.Err.Error(), urlErr.Err)
+	}
+	return ce.SkyflowErrorApi(err, header)
 }

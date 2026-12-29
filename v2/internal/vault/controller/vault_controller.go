@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/skyflowapi/skyflow-go/common/vaultclient"
 	constants "github.com/skyflowapi/skyflow-go/v2/internal/constants"
@@ -29,11 +30,13 @@ type VaultController struct {
 	ApiKey        string
 	ApiClient     client.Client
 	CustomHeaders map[common.CustomHeaderKey]string
-	// HttpConfig holds the client-level timeouts. The vault config's own timeouts win.
+	// HttpConfig holds the client-level timeouts.
 	HttpConfig common.HttpConfig
 	// mu guards the token, the credentials, the config and ApiClient: concurrent calls
 	// share the controller, and the client updates it in place.
 	mu authLock
+	// tokenStale is set by ResetToken, so the next call drops the cached token.
+	tokenStale atomic.Bool
 }
 
 // prepare builds the API client for one call and returns that call's own copy, so
@@ -44,11 +47,29 @@ func (v *VaultController) prepare(ctx context.Context, requestHeaders map[common
 	// already be changing its headers.
 	headers := maps.Clone(requestHeaders)
 	return runLocked(ctx, &v.mu, func() (client.Client, *skyflowError.SkyflowError) {
+		v.dropTokenIfStale()
 		if err := CreateRequestClientFunc(v, headers); err != nil {
 			return client.Client{}, err
 		}
 		return v.ApiClient, nil
 	})
+}
+
+// ResetToken drops the cached bearer token, so the next call generates a new one from the
+// current credentials. client.Vault calls it, so each call of it starts with a fresh token,
+// and so does a 401 response, so a rejected token isn't sent again.
+// It doesn't wait for a call in progress: the token is dropped when the next call prepares.
+func (v *VaultController) ResetToken() {
+	v.tokenStale.Store(true)
+}
+
+// dropTokenIfStale drops the cached token if ResetToken was called since the last call.
+// It must be called while holding mu.
+func (v *VaultController) dropTokenIfStale() {
+	if v.tokenStale.Swap(false) {
+		v.Token = ""
+		v.ApiKey = ""
+	}
 }
 
 // SetCommonCredentials replaces the client-level credentials and drops the cached token,
@@ -59,6 +80,7 @@ func (v *VaultController) SetCommonCredentials(credentials *common.Credentials) 
 	v.CommonCreds = credentials
 	v.Token = ""
 	v.ApiKey = ""
+	v.mu.forgetFailure()
 }
 
 // ApplyConfigUpdate merges an update into the vault config. Only the fields set on
@@ -72,6 +94,7 @@ func (v *VaultController) ApplyConfigUpdate(updated common.VaultConfig) {
 		v.Config.Credentials = updated.Credentials
 		v.Token = ""
 		v.ApiKey = ""
+		v.mu.forgetFailure()
 	}
 	if updated.BaseVaultUrl != "" || updated.BaseVaultURL != "" { //nolint:staticcheck // the deprecated field is still honoured
 		v.Config.BaseVaultUrl = updated.BaseVaultUrl
@@ -84,11 +107,6 @@ func (v *VaultController) ApplyConfigUpdate(updated common.VaultConfig) {
 		v.Config.ClusterId = updated.ClusterId
 	}
 	v.Config.Env = updated.Env
-	helpers.KeepUnsetTimeouts(&updated, *v.Config)
-	v.Config.Timeout = updated.Timeout
-	v.Config.ConnectTimeout = updated.ConnectTimeout
-	v.Config.ReadTimeout = updated.ReadTimeout
-	v.Config.WriteTimeout = updated.WriteTimeout
 }
 
 var CreateRequestClientFunc = CreateRequestClient
@@ -134,7 +152,7 @@ func SetBearerTokenForVaultController(v *VaultController) *skyflowError.SkyflowE
 	if err != nil {
 		return err
 	}
-	if v.Token == "" || serviceaccount.IsExpired(v.Token) {
+	if v.Token == "" || helpers.Auth().ExpiresWithin(v.Token, helpers.TokenRefreshMargin) {
 		logger.Info(logs.GENERATE_BEARER_TOKEN_TRIGGERED)
 		token, err := GenerateToken(*credToUse)
 		if err != nil {
@@ -204,7 +222,7 @@ func CreateRequestClient(v *VaultController, requestHeaders map[common.CustomHea
 		option.WithToken(token),
 		option.WithMaxAttempts(1),
 		option.WithHTTPHeader(header),
-		option.WithHTTPClient(helpers.FinalResponseClient(helpers.NewHTTPClient(helpers.VaultHttpConfig(*v.Config), v.HttpConfig))),
+		option.WithHTTPClient(helpers.FinalResponseClient(helpers.UnauthorizedHook(helpers.NewCallClient(v.HttpConfig), v.ResetToken))),
 	)
 
 	v.ApiClient = *client
@@ -272,6 +290,8 @@ func (v *VaultController) Insert(ctx context.Context, request common.InsertReque
 	// Initialize the response structure
 	var resp common.InsertResponse
 	var insertedFields, errors []map[string]interface{}
+	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
+	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -359,6 +379,8 @@ func (v *VaultController) Detokenize(ctx context.Context, request common.Detoken
 		return nil, er
 	}
 
+	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
+	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -436,6 +458,8 @@ func (v *VaultController) Get(ctx context.Context, request common.GetRequest, op
 		return nil, er
 	}
 	var data []map[string]interface{}
+	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
+	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -533,6 +557,8 @@ func (v *VaultController) Delete(ctx context.Context, request common.DeleteReque
 		return nil, er
 	}
 
+	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
+	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -571,6 +597,8 @@ func (v *VaultController) Query(ctx context.Context, queryRequest common.QueryRe
 	}
 	var fields []map[string]interface{}
 
+	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
+	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -611,6 +639,8 @@ func (v *VaultController) Update(ctx context.Context, request common.UpdateReque
 	if er := validation.ValidateCustomHeaders(v.CustomHeaders, constants.CLIENT_HEADER_MESSAGE_PREFIX); er != nil {
 		return nil, er
 	}
+	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
+	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -676,6 +706,8 @@ func (v *VaultController) Tokenize(ctx context.Context, request []common.Tokeniz
 	if err := validation.ValidateCustomHeaders(v.CustomHeaders, constants.CLIENT_HEADER_MESSAGE_PREFIX); err != nil {
 		return nil, err
 	}
+	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
+	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -711,6 +743,8 @@ func (v *VaultController) UploadFile(ctx context.Context, request common.FileUpl
 		return nil, err
 	}
 
+	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
+	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr

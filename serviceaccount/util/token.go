@@ -24,13 +24,10 @@ import (
 
 type ResponseToken struct {
 	AccessToken string `json:"accessToken"`
-	TokenType   string `json:"tokenType"`
+	TokenType   string `json:tokenType`
 }
 
 var tag = "GenerateBearerToken"
-
-// tokenRequestTimeout bounds the token request, response body included.
-const tokenRequestTimeout = 60 * time.Second
 
 // Deprecated: Instead use GenerateBearerToken
 func GenerateToken(filePath string) (*ResponseToken, *errors.SkyflowError) {
@@ -129,7 +126,7 @@ func getSATokenFromCredsFile(key map[string]interface{}) (*ResponseToken, *error
 		return nil, errors.NewSkyflowErrorWrap(errors.InvalidInput, err, "Unable to construct request payload")
 	}
 	payload := strings.NewReader(string(reqBody))
-	client := &http.Client{Timeout: tokenRequestTimeout}
+	client := &http.Client{}
 	req, err := http.NewRequest("POST", tokenURI, payload)
 	if err != nil {
 		logger.Error(fmt.Sprintf(messages.INVALID_INPUT, tag, "Unable to create new request with tokenURI and payload"))

@@ -17,6 +17,7 @@ import (
 	cfg "github.com/skyflowapi/skyflow-go/common/config"
 	"github.com/skyflowapi/skyflow-go/v2/internal/vault/controller"
 	"github.com/skyflowapi/skyflow-go/v2/utils/common"
+	skyflowError "github.com/skyflowapi/skyflow-go/v2/utils/error"
 	"github.com/skyflowapi/skyflow-go/v2/utils/logger"
 )
 
@@ -30,63 +31,34 @@ var _ = Describe("Client timeouts", func() {
 		Expect(err.GetMessage()).To(ContainSubstring("must not be negative"))
 	})
 
-	It("passes the client's timeouts to vault, connection and Detect calls", func() {
-		client, err := NewSkyflow(
-			WithVaults(common.VaultConfig{VaultId: "v1", ClusterId: "c1"}),
-			WithConnections(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: "https://conn.example.com"}),
-			WithCredentials(common.Credentials{Token: "token"}),
-			WithHttpConfig(httpConfig),
-		)
-		Expect(err).To(BeNil())
+	It("passes the client's timeouts to vault, connection and Detect calls, in either option order", func() {
+		for _, options := range [][]Option{
+			{WithVaults(common.VaultConfig{VaultId: "v1", ClusterId: "c1"}), WithConnections(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: "https://conn.example.com"}), WithCredentials(common.Credentials{Token: "token"}), WithHttpConfig(httpConfig)},
+			{WithHttpConfig(httpConfig), WithVaults(common.VaultConfig{VaultId: "v1", ClusterId: "c1"}), WithConnections(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: "https://conn.example.com"}), WithCredentials(common.Credentials{Token: "token"})},
+		} {
+			client, err := NewSkyflow(options...)
+			Expect(err).To(BeNil())
+			vault, err := client.Vault("v1")
+			Expect(err).To(BeNil())
+			Expect(vault.controller.HttpConfig).To(Equal(httpConfig))
+			connection, err := client.Connection("conn")
+			Expect(err).To(BeNil())
+			Expect(connection.controller.HttpConfig).To(Equal(httpConfig))
+			detect, err := client.Detect("v1")
+			Expect(err).To(BeNil())
+			Expect(detect.base.ClientSettings().HttpConfig).To(Equal(cfg.HttpConfig{Timeout: 5 * time.Second, ConnectTimeout: time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 3 * time.Second}))
+		}
+	})
 
+	It("leaves every timeout unset without WithHttpConfig", func() {
+		client, err := NewSkyflow(WithVaults(common.VaultConfig{VaultId: "v1", ClusterId: "c1"}), WithCredentials(common.Credentials{Token: "token"}))
+		Expect(err).To(BeNil())
 		vault, err := client.Vault("v1")
 		Expect(err).To(BeNil())
-		Expect(vault.controller.HttpConfig).To(Equal(httpConfig))
-		connection, err := client.Connection("conn")
-		Expect(err).To(BeNil())
-		Expect(connection.controller.HttpConfig).To(Equal(httpConfig))
+		Expect(vault.controller.HttpConfig).To(Equal(common.HttpConfig{}))
 		detect, err := client.Detect("v1")
 		Expect(err).To(BeNil())
-		Expect(detect.base.ClientSettings().HttpConfig).To(Equal(cfg.HttpConfig{Timeout: 5 * time.Second, ConnectTimeout: time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 3 * time.Second}))
-	})
-
-	It("keeps a vault's timeouts, and updates only the ones an update sets", func() {
-		client, err := NewSkyflow(WithVaults(common.VaultConfig{VaultId: "v1", ClusterId: "c1", Timeout: time.Second, ReadTimeout: 2 * time.Second}))
-		Expect(err).To(BeNil())
-		detect, _ := client.Detect("v1")
-		Expect(detect.base.Config().Timeout).To(Equal(time.Second))
-		Expect(detect.base.Config().ReadTimeout).To(Equal(2 * time.Second))
-		held, _ := client.Vault("v1")
-
-		Expect(client.UpdateVaultConfig(common.VaultConfig{VaultId: "v1", Timeout: 7 * time.Second, WriteTimeout: 8 * time.Second})).To(BeNil())
-
-		config, _ := client.GetVaultConfig("v1")
-		Expect(config.Timeout).To(Equal(7 * time.Second))
-		Expect(config.ReadTimeout).To(Equal(2 * time.Second))
-		Expect(config.WriteTimeout).To(Equal(8 * time.Second))
-		Expect(config.ClusterId).To(Equal("c1"))
-		// A service obtained before the update sees it on its next call.
-		Expect(held.controller.Config.Timeout).To(Equal(7 * time.Second))
-		Expect(held.controller.Config.WriteTimeout).To(Equal(8 * time.Second))
-		Expect(detect.base.Config().Timeout).To(Equal(7 * time.Second))
-		Expect(detect.base.Config().ReadTimeout).To(Equal(2 * time.Second))
-		Expect(detect.base.Config().WriteTimeout).To(Equal(8 * time.Second))
-		Expect(detect.base.Config().ConnectTimeout).To(BeZero())
-
-		Expect(client.UpdateVaultConfig(common.VaultConfig{VaultId: "v1", ConnectTimeout: 9 * time.Second, ReadTimeout: 10 * time.Second})).To(BeNil())
-		Expect(detect.base.Config().ConnectTimeout).To(Equal(9 * time.Second))
-		Expect(detect.base.Config().ReadTimeout).To(Equal(10 * time.Second))
-		config, _ = client.GetVaultConfig("v1")
-		Expect(config.ConnectTimeout).To(Equal(9 * time.Second))
-		Expect(config.Timeout).To(Equal(7 * time.Second))
-	})
-
-	It("rejects an update with a negative timeout and keeps the stored one", func() {
-		client, err := NewSkyflow(WithVaults(common.VaultConfig{VaultId: "v1", ClusterId: "c1", Timeout: time.Second}))
-		Expect(err).To(BeNil())
-		Expect(client.UpdateVaultConfig(common.VaultConfig{VaultId: "v1", Timeout: -time.Second})).ToNot(BeNil())
-		config, _ := client.GetVaultConfig("v1")
-		Expect(config.Timeout).To(Equal(time.Second))
+		Expect(detect.base.ClientSettings().HttpConfig).To(Equal(cfg.HttpConfig{}))
 	})
 })
 
@@ -107,10 +79,10 @@ var _ = Describe("Client shared by goroutines", func() {
 				defer wg.Done()
 				vault, err := client.Vault("v1")
 				Expect(err).To(BeNil())
-				Expect(vault.currentController()).ToNot(BeNil())
+				Expect(vault.controller).ToNot(BeNil())
 				connection, err := client.Connection("conn")
 				Expect(err).To(BeNil())
-				Expect(connection.currentController()).ToNot(BeNil())
+				Expect(connection.controller).ToNot(BeNil())
 				_, err = client.Detect("v1")
 				Expect(err).To(BeNil())
 				_, err = client.GetVaultConfig("v1")
@@ -123,7 +95,7 @@ var _ = Describe("Client shared by goroutines", func() {
 			go func(i int) {
 				defer GinkgoRecover()
 				defer wg.Done()
-				Expect(client.UpdateVaultConfig(common.VaultConfig{VaultId: "v1", ClusterId: "c1", Credentials: common.Credentials{Token: "token"}, Timeout: time.Second})).To(BeNil())
+				Expect(client.UpdateVaultConfig(common.VaultConfig{VaultId: "v1", ClusterId: "c1", Credentials: common.Credentials{Token: "token"}})).To(BeNil())
 				Expect(client.UpdateConnectionConfig(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: "https://conn.example.com"})).To(BeNil())
 				Expect(client.UpdateSkyflowCredentials(common.Credentials{Token: "token"})).To(BeNil())
 				Expect(client.AddSkyflowCredentials(common.Credentials{Token: "token"})).To(BeNil())
@@ -153,9 +125,19 @@ func unexpiredToken() string {
 	return header + "." + payload + ".unsigned"
 }
 
+// unexpiredTokenWithSubject is unexpiredToken with a sub claim, so it differs from other tokens
+// made in the same second.
+func unexpiredTokenWithSubject(subject string) string {
+	encode := base64.RawURLEncoding.EncodeToString
+	header := encode([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	payload := encode([]byte(fmt.Sprintf(`{"exp":%d,"sub":%q}`, time.Now().Add(time.Hour).Unix(), subject)))
+	return header + "." + payload + ".unsigned"
+}
+
 // The real request-client builder, captured before any spec runs. Other specs in this
 // package replace controller.CreateRequestClientFunc with mocks and leave them in place.
 var realCreateRequestClient = controller.CreateRequestClientFunc
+var realSetBearerTokenForConnection = controller.SetBearerTokenForConnectionControllerFunc
 
 var _ = Describe("Calls through a held service while the client is updated", func() {
 	var (
@@ -177,6 +159,9 @@ var _ = Describe("Calls through a held service while the client is updated", fun
 		previousCreateRequestClient := controller.CreateRequestClientFunc
 		controller.CreateRequestClientFunc = realCreateRequestClient
 		DeferCleanup(func() { controller.CreateRequestClientFunc = previousCreateRequestClient })
+		previousSetBearerToken := controller.SetBearerTokenForConnectionControllerFunc
+		controller.SetBearerTokenForConnectionControllerFunc = realSetBearerTokenForConnection
+		DeferCleanup(func() { controller.SetBearerTokenForConnectionControllerFunc = previousSetBearerToken })
 	})
 	AfterEach(func() {
 		http.DefaultTransport = defaultTransport
@@ -194,8 +179,8 @@ var _ = Describe("Calls through a held service while the client is updated", fun
 		Expect(err).To(BeNil())
 		connection, err := client.Connection("conn")
 		Expect(err).To(BeNil())
-		vaultController := vault.currentController()
-		connectionController := connection.currentController()
+		vaultController := vault.controller
+		connectionController := connection.controller
 
 		var wg sync.WaitGroup
 		for i := 0; i < 20; i++ {
@@ -211,7 +196,7 @@ var _ = Describe("Calls through a held service while the client is updated", fun
 			go func() {
 				defer GinkgoRecover()
 				defer wg.Done()
-				Expect(client.UpdateVaultConfig(common.VaultConfig{VaultId: "v1", BaseVaultURL: server.URL, Credentials: credentials, Timeout: 30 * time.Second})).To(BeNil())
+				Expect(client.UpdateVaultConfig(common.VaultConfig{VaultId: "v1", BaseVaultURL: server.URL, Credentials: credentials})).To(BeNil())
 				Expect(client.UpdateConnectionConfig(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL + "/conn", Credentials: credentials})).To(BeNil())
 				config, err := client.GetVaultConfig("v1")
 				Expect(err).To(BeNil())
@@ -225,14 +210,65 @@ var _ = Describe("Calls through a held service while the client is updated", fun
 				defer wg.Done()
 				again, err := client.Vault("v1")
 				Expect(err).To(BeNil())
-				Expect(again.currentController()).To(BeIdenticalTo(vaultController))
+				Expect(again.controller).To(BeIdenticalTo(vaultController))
 				againConn, err := client.Connection("conn")
 				Expect(err).To(BeNil())
-				Expect(againConn.currentController()).To(BeIdenticalTo(connectionController))
+				Expect(againConn.controller).To(BeIdenticalTo(connectionController))
 			}()
 		}
 		wg.Wait()
 		Expect(requests.Load()).To(Equal(int64(40)))
+	})
+
+	It("starts each call of Vault and Connection with a fresh token, as a new controller did", func() {
+		fresh := unexpiredToken()
+		client, err := NewSkyflow(
+			WithVaults(common.VaultConfig{VaultId: "v1", BaseVaultURL: server.URL}),
+			WithConnections(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL + "/conn"}),
+			WithCredentials(common.Credentials{Token: fresh}),
+		)
+		Expect(err).To(BeNil())
+		query := func() {
+			vault, err := client.Vault("v1")
+			Expect(err).To(BeNil())
+			_, err = vault.Query(context.Background(), common.QueryRequest{Query: "select * from t"}, common.QueryOptions{})
+			Expect(err).To(BeNil())
+		}
+		invoke := func() {
+			connection, err := client.Connection("conn")
+			Expect(err).To(BeNil())
+			_, err = connection.Invoke(context.Background(), common.InvokeConnectionRequest{Method: common.POST, Body: map[string]interface{}{"card": "4111"}})
+			Expect(err).To(BeNil())
+		}
+		vault, err := client.Vault("v1")
+		Expect(err).To(BeNil())
+		connection, err := client.Connection("conn")
+		Expect(err).To(BeNil())
+		callHeld := func() {
+			_, err := vault.Query(context.Background(), common.QueryRequest{Query: "select * from t"}, common.QueryOptions{})
+			Expect(err).To(BeNil())
+			_, err = connection.Invoke(context.Background(), common.InvokeConnectionRequest{Method: common.POST, Body: map[string]interface{}{"card": "4111"}})
+			Expect(err).To(BeNil())
+		}
+		callHeld()
+		vaultController := vault.controller
+		connectionController := connection.controller
+		Expect(vaultController.Token).To(Equal(fresh))
+		Expect(connectionController.Token).To(Equal(fresh))
+
+		// Calls through a held service reuse the cached token.
+		cached := unexpiredTokenWithSubject("cached")
+		vaultController.Token = cached
+		connectionController.Token = cached
+		callHeld()
+		Expect(vaultController.Token).To(Equal(cached))
+		Expect(connectionController.Token).To(Equal(cached))
+
+		// A new call of Vault or Connection drops it, and the next call generates a new one.
+		query()
+		invoke()
+		Expect(vaultController.Token).To(Equal(fresh))
+		Expect(connectionController.Token).To(Equal(fresh))
 	})
 
 	It("hands out copies of configs, which don't change the client", func() {
@@ -314,5 +350,90 @@ var _ = Describe("Calls through a held service while the client is updated", fun
 		_, invokeErr := connection.Invoke(context.Background(), common.InvokeConnectionRequest{Method: common.POST, Body: map[string]interface{}{"card": "4111"}})
 		Expect(invokeErr).To(BeNil())
 		Expect(requests.Load()).To(Equal(int64(1)))
+	})
+})
+
+var _ = Describe("Client updates while a controller is busy", func() {
+	It("keeps the client usable while an update waits for a token request", func() {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		previous := controller.CreateRequestClientFunc
+		controller.CreateRequestClientFunc = func(v *controller.VaultController, _ map[common.CustomHeaderKey]string) *skyflowError.SkyflowError {
+			close(started)
+			<-release
+			return skyflowError.NewSkyflowError(skyflowError.INVALID_INPUT_CODE, "stopped")
+		}
+		DeferCleanup(func() { controller.CreateRequestClientFunc = previous })
+
+		client, err := NewSkyflow(
+			WithVaults(common.VaultConfig{VaultId: "v1", ClusterId: "c1"}),
+			WithConnections(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: "https://conn.example.com"}),
+			WithCredentials(common.Credentials{Token: "token"}),
+		)
+		Expect(err).To(BeNil())
+		_, err = client.Connection("conn")
+		Expect(err).To(BeNil())
+		vault, err := client.Vault("v1")
+		Expect(err).To(BeNil())
+
+		// A call holds the vault controller's lock while it prepares its token.
+		callDone := make(chan struct{})
+		go func() {
+			defer close(callDone)
+			_, _ = vault.Query(context.Background(), common.QueryRequest{Query: "select * from t"}, common.QueryOptions{})
+		}()
+		<-started
+
+		// These updates wait for that lock, without holding the client's.
+		updatesDone := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(updatesDone)
+			Expect(client.UpdateSkyflowCredentials(common.Credentials{Token: "token-new"})).To(BeNil())
+			Expect(client.UpdateVaultConfig(common.VaultConfig{VaultId: "v1", ClusterId: "c2"})).To(BeNil())
+		}()
+
+		usable := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(usable)
+			_, err := client.Vault("v1")
+			Expect(err).To(BeNil())
+			_, err = client.Detect("v1")
+			Expect(err).To(BeNil())
+			_, err = client.GetVaultConfig("v1")
+			Expect(err).To(BeNil())
+			Expect(client.GetLoglevel()).ToNot(BeNil())
+			Expect(client.GetSkyflowCredentials()).ToNot(BeNil())
+		}()
+		Eventually(usable, 5*time.Second).Should(BeClosed())
+		Consistently(updatesDone, 100*time.Millisecond).ShouldNot(BeClosed())
+
+		close(release)
+		Eventually(callDone, 5*time.Second).Should(BeClosed())
+		Eventually(updatesDone, 5*time.Second).Should(BeClosed())
+
+		Expect(client.GetSkyflowCredentials().Token).To(Equal("token-new"))
+		config, _ := client.GetVaultConfig("v1")
+		Expect(config.ClusterId).To(Equal("c2"))
+		held := vault.controller
+		Expect(held.CommonCreds.Token).To(Equal("token-new"))
+		Expect(held.Config.ClusterId).To(Equal("c2"))
+		Expect(client.connectionServices["conn"].controller.CommonCreds.Token).To(Equal("token-new"))
+	})
+
+	It("hands out a copy of the client credentials, which doesn't change the client", func() {
+		empty, err := NewSkyflow()
+		Expect(err).To(BeNil())
+		Expect(empty.GetSkyflowCredentials()).To(BeNil())
+
+		client, err := NewSkyflow(WithCredentials(common.Credentials{Token: "token", Roles: []string{"role-a"}, Context: map[string]interface{}{"user": "a"}}))
+		Expect(err).To(BeNil())
+		credentials := client.GetSkyflowCredentials()
+		credentials.Token = "changed"
+		credentials.Roles[0] = "role-b"
+		credentials.Context.(map[string]interface{})["user"] = "b"
+
+		Expect(*client.GetSkyflowCredentials()).To(Equal(common.Credentials{Token: "token", Roles: []string{"role-a"}, Context: map[string]interface{}{"user": "a"}}))
 	})
 })

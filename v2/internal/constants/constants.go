@@ -181,7 +181,10 @@ const (
 	API_TOKENIZED_DATA         = "tokenized_data"
 	TOKENIZED_DATA         = "TokenizedData"
 	UPDATE_SKYFLOW_ID	   = "skyflowId"
-	// DEFAULT_TIMEOUT_SECONDS bounds a whole vault, Detect or connection call when no
-	// Timeout is set on the vault config or the client's HttpConfig.
+	// DEFAULT_TIMEOUT_SECONDS bounds a whole vault, Detect or connection call, bearer token
+	// included, when its context has no deadline and the client's HttpConfig sets no Timeout.
 	DEFAULT_TIMEOUT_SECONDS = 60
+	// TOKEN_REFRESH_MARGIN_SECONDS is how long before a cached bearer token expires a call
+	// generates a new one, so a token doesn't expire while a call is using it.
+	TOKEN_REFRESH_MARGIN_SECONDS = 120
 )

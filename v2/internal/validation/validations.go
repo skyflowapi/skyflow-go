@@ -166,10 +166,7 @@ func ValidateVaultConfig(vaultConfig common.VaultConfig) *skyflowError.SkyflowEr
 
 func ValidateUpdateVaultConfig(vaultConfig common.VaultConfig) *skyflowError.SkyflowError {
 	warnDeprecatedBaseVaultURL(vaultConfig)
-	if err := configValidator.ValidateUpdateVaultConfig(helpers.CommonVaultConfig(vaultConfig)); err != nil {
-		return err
-	}
-	return ValidateHttpConfig(helpers.VaultHttpConfig(vaultConfig))
+	return configValidator.ValidateUpdateVaultConfig(helpers.CommonVaultConfig(vaultConfig))
 }
 
 // ValidateHttpConfig checks that no timeout is negative.

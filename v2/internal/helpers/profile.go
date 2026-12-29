@@ -14,8 +14,7 @@ import (
 
 // profile describes v2 to the shared per-vault request plumbing used by the Detect
 // operations. The HTTP defaults are a 60s overall timeout, 2 retries and no per-attempt
-// connect, read or write limit. The vault config and the client's HttpConfig can change
-// the timeouts, but not the retries.
+// connect, read or write limit. A SkyVault vault config can't change them.
 var profile = vaultclient.Profile{
 	SDKPrefix:   constants.SDK_PREFIX,
 	LogPrefix:   constants.SDK_LOG_PREFIX,
@@ -23,7 +22,7 @@ var profile = vaultclient.Profile{
 	ClusterURL:  GetURLWithEnv,
 	SDKMetadata: CreateJsonMetadata,
 	Defaults: vaultclient.HttpDefaults{
-		Timeout:           constants.DEFAULT_TIMEOUT_SECONDS * time.Second,
+		Timeout:           60 * time.Second,
 		MaxRetries:        2,
 		InitialRetryDelay: 500 * time.Millisecond,
 		MaxRetryDelay:     2 * time.Second,
@@ -35,22 +34,19 @@ func Profile() vaultclient.Profile { return profile }
 
 // CommonVaultConfig is v2's vault config as the shared common/config type, which the shared
 // validator and common/vaultclient take. Its VaultUrl is BaseVaultUrl, falling back to the
-// deprecated BaseVaultURL. Its retry fields stay unset, so the profile's defaults apply.
+// deprecated BaseVaultURL. Its timeout and retry fields stay unset, so the profile's
+// defaults apply.
 func CommonVaultConfig(c common.VaultConfig) cfg.VaultConfig {
 	vaultUrl := c.BaseVaultUrl
 	if vaultUrl == "" {
 		vaultUrl = c.BaseVaultURL //nolint:staticcheck // the deprecated field is still honoured
 	}
 	return cfg.VaultConfig{
-		VaultId:        c.VaultId,
-		ClusterId:      c.ClusterId,
-		VaultUrl:       vaultUrl,
-		Env:            c.Env,
-		Credentials:    c.Credentials,
-		Timeout:        c.Timeout,
-		ConnectTimeout: c.ConnectTimeout,
-		ReadTimeout:    c.ReadTimeout,
-		WriteTimeout:   c.WriteTimeout,
+		VaultId:     c.VaultId,
+		ClusterId:   c.ClusterId,
+		VaultUrl:    vaultUrl,
+		Env:         c.Env,
+		Credentials: c.Credentials,
 	}
 }
 
