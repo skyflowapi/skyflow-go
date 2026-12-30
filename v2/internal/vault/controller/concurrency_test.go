@@ -751,3 +751,94 @@ var _ = Describe("Connection call failures", func() {
 		Expect(generated.Load()).To(Equal(int32(2)))
 	})
 })
+
+var _ = Describe("A call that ends while its response body is being read", func() {
+	const timeout = 200 * time.Millisecond
+
+	// stallingServer sends a status and the start of a body, then nothing until the caller gives up.
+	stallingServer := func(status int, contentType string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", contentType)
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"records":`))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}))
+	}
+	queryVault := func(ctx context.Context, url string, config HttpConfig) *skyflowError.SkyflowError {
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: url, Credentials: Credentials{ApiKey: "key"}}, HttpConfig: config}
+		_, err := vault.Query(ctx, QueryRequest{Query: "SELECT * FROM persons"}, QueryOptions{})
+		return err
+	}
+	invokeConnection := func(ctx context.Context, url string, config HttpConfig) *skyflowError.SkyflowError {
+		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: url, Credentials: Credentials{ApiKey: "key"}}, HttpConfig: config}
+		_, err := connection.Invoke(ctx, InvokeConnectionRequest{Method: POST, Body: map[string]interface{}{"data": "test"}})
+		return err
+	}
+
+	var originalClient func(*VaultController, map[CustomHeaderKey]string) *skyflowError.SkyflowError
+	var originalToken func(*ConnectionController) *skyflowError.SkyflowError
+	BeforeEach(func() {
+		originalClient, originalToken = CreateRequestClientFunc, SetBearerTokenForConnectionControllerFunc
+		CreateRequestClientFunc = CreateRequestClient
+		SetBearerTokenForConnectionControllerFunc = func(v *ConnectionController) *skyflowError.SkyflowError {
+			v.Token = "token"
+			return nil
+		}
+	})
+	AfterEach(func() {
+		CreateRequestClientFunc, SetBearerTokenForConnectionControllerFunc = originalClient, originalToken
+	})
+
+	type call func(context.Context, string, HttpConfig) *skyflowError.SkyflowError
+	DescribeTable("keeps context.DeadlineExceeded as the cause of a timeout",
+		func(send call, status int, contentType string) {
+			server := stallingServer(status, contentType)
+			defer server.Close()
+			err := send(context.Background(), server.URL, HttpConfig{Timeout: timeout})
+			Expect(err).ToNot(BeNil())
+			Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
+			Expect(err.GetHttpCode()).To(Equal("400"))
+			Expect(err.GetMessage()).To(ContainSubstring("context deadline exceeded"))
+			Expect(err.GetMessage()).ToNot(ContainSubstring(server.URL))
+		},
+		Entry("vault, 200", call(queryVault), http.StatusOK, "application/json"),
+		Entry("vault, 400", call(queryVault), http.StatusBadRequest, "application/json"),
+		Entry("vault, 500", call(queryVault), http.StatusInternalServerError, "application/json"),
+		Entry("connection, 200", call(invokeConnection), http.StatusOK, "application/json"),
+		Entry("connection, 500 JSON", call(invokeConnection), http.StatusInternalServerError, "application/json"),
+		Entry("connection, 500 text", call(invokeConnection), http.StatusInternalServerError, "text/plain"),
+		Entry("connection, 500 text with charset", call(invokeConnection), http.StatusInternalServerError, "text/plain; charset=utf-8"),
+	)
+
+	DescribeTable("keeps context.Canceled as the cause of a cancellation",
+		func(send call, status int) {
+			server := stallingServer(status, "application/json")
+			defer server.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			timer := time.AfterFunc(timeout, cancel)
+			defer timer.Stop()
+			err := send(ctx, server.URL, HttpConfig{})
+			Expect(err).ToNot(BeNil())
+			Expect(errors.Is(err, context.Canceled)).To(BeTrue())
+		},
+		Entry("vault", call(queryVault), http.StatusOK),
+		Entry("connection, 200", call(invokeConnection), http.StatusOK),
+		Entry("connection, 500", call(invokeConnection), http.StatusInternalServerError),
+	)
+
+	It("still returns the server's error when a connection's error body is complete", func() {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"http_code":500,"message":"server failed"}}`))
+		}))
+		defer server.Close()
+		err := invokeConnection(context.Background(), server.URL, HttpConfig{})
+		Expect(err).ToNot(BeNil())
+		Expect(err.GetHttpCode()).To(Equal("500"))
+		Expect(err.GetMessage()).To(ContainSubstring("server failed"))
+	})
+})

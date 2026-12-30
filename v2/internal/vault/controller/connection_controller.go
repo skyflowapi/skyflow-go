@@ -196,8 +196,7 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 	res, requestId, invokeErr := sendRequest(helpers.NewCallClient(v.HttpConfig), requestBody)
 	if invokeErr != nil {
 		logger.Error(logs.INVOKE_CONNECTION_REQUEST_REJECTED)
-		cause := helpers.WithoutURL(invokeErr)
-		return nil, ce.NewSkyflowErrorWithCause(errors.INVALID_INPUT_CODE, fmt.Sprintf(errors.UNKNOWN_ERROR, cause.Error()), cause)
+		return nil, connectionCallError(helpers.WithoutURL(invokeErr))
 	}
 	if res.StatusCode == http.StatusUnauthorized {
 		v.ResetToken()
@@ -220,7 +219,8 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 			contentType := res.Header.Get("Content-Type")
 			data, err := io.ReadAll(res.Body)
 			if err != nil {
-				return nil, errors.NewSkyflowError(errors.INVALID_INPUT_CODE, errors.INVALID_RESPONSE)
+				logger.Error(logs.INVOKE_CONNECTION_REQUEST_REJECTED)
+				return nil, connectionCallError(err)
 			}
 			if strings.Contains(contentType, string(common.APPLICATIONXML)) || strings.Contains(contentType, string(common.TEXTORXML)) {
 				response.Data = string(data)
@@ -269,7 +269,38 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 		}
 		return &response, nil
 	}
-	return nil, errors.SkyflowApiError(*res)
+	if res.Body == nil {
+		return nil, errors.SkyflowApiError(*res)
+	}
+	// SkyflowApiError doesn't report why reading the body failed, so the reader records it.
+	body := &readErrorRecorder{ReadCloser: res.Body}
+	res.Body = body
+	apiErr := errors.SkyflowApiError(*res)
+	if body.err != nil {
+		logger.Error(logs.INVOKE_CONNECTION_REQUEST_REJECTED)
+		return nil, connectionCallError(body.err)
+	}
+	return nil, apiErr
+}
+
+// connectionCallError is the error of a connection call that got no complete response, such
+// as one that timed out. It keeps cause, so callers can match it with errors.Is.
+func connectionCallError(cause error) *errors.SkyflowError {
+	return ce.NewSkyflowErrorWithCause(errors.INVALID_INPUT_CODE, fmt.Sprintf(errors.UNKNOWN_ERROR, cause.Error()), cause)
+}
+
+// readErrorRecorder records the error, other than io.EOF, that ended reading a response body.
+type readErrorRecorder struct {
+	io.ReadCloser
+	err error
+}
+
+func (r *readErrorRecorder) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
 }
 
 // Utility Functions

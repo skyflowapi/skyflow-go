@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -69,4 +70,16 @@ var _ = Describe("SkyflowErrorApi for a call that got no response", func() {
 		Expect(err.GetMessage()).ToNot(ContainSubstring("4111111111111111"))
 		Expect(err.GetMessage()).ToNot(ContainSubstring("vault.example.com"))
 	})
+
+	DescribeTable("keeps the cause when reading the response failed",
+		func(cause error) {
+			err := skyflowError.SkyflowErrorApi(cause, http.Header{})
+			Expect(err.GetHttpCode()).To(Equal("400"))
+			Expect(errors.Is(err, cause)).To(BeTrue())
+			Expect(err.GetMessage()).To(ContainSubstring(cause.Error()))
+		},
+		Entry("timed out", context.DeadlineExceeded),
+		Entry("cancelled", context.Canceled),
+		Entry("connection lost", &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}),
+	)
 })
