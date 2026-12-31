@@ -147,7 +147,7 @@ var _ = Describe("Files", func() {
 	It("PUTs a file without an Authorization header and reports failures", func() {
 		var got *http.Request
 		var body string
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw, _ := io.ReadAll(r.Body)
 			got, body = r, string(raw)
 			if r.URL.Path == "/forbidden" {
@@ -159,7 +159,7 @@ var _ = Describe("Files", func() {
 		defer server.Close()
 		file := ResolvedFile{Name: "a.pdf", ContentType: "application/pdf", Base64: "cGRm", DecodedSize: 3}
 
-		status, msg := PutFile(context.Background(), http.DefaultClient, server.URL+"/ok", file)
+		status, msg := PutFile(context.Background(), server.Client(), server.URL+"/ok", file)
 		Expect(status).To(Equal(fvcommon.UploadStatusUploaded))
 		Expect(msg).To(BeEmpty())
 		Expect(got.Method).To(Equal(http.MethodPut))
@@ -167,13 +167,13 @@ var _ = Describe("Files", func() {
 		Expect(got.Header.Get("Authorization")).To(BeEmpty())
 		Expect(body).To(Equal("pdf"))
 
-		status, msg = PutFile(context.Background(), http.DefaultClient, server.URL+"/forbidden", file)
+		status, msg = PutFile(context.Background(), server.Client(), server.URL+"/forbidden", file)
 		Expect(status).To(Equal(fvcommon.UploadStatusFailed))
 		Expect(msg).To(Equal("PUT failed: 403"))
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		status, msg = PutFile(ctx, http.DefaultClient, server.URL+"/ok?signature=secret", file)
+		status, msg = PutFile(ctx, server.Client(), server.URL+"/ok?signature=secret", file)
 		Expect(status).To(Equal(fvcommon.UploadStatusFailed))
 		Expect(msg).To(Equal("PUT failed: context canceled"))
 		Expect(msg).NotTo(ContainSubstring("signature"))
@@ -182,7 +182,7 @@ var _ = Describe("Files", func() {
 	It("streams a path or file object with its length and leaves the file object open", func() {
 		var length int64
 		var body string
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw, _ := io.ReadAll(r.Body)
 			length, body = r.ContentLength, string(raw)
 			w.WriteHeader(http.StatusOK)
@@ -191,7 +191,7 @@ var _ = Describe("Files", func() {
 		path := filepath.Join(GinkgoT().TempDir(), "notes.txt")
 		Expect(os.WriteFile(path, []byte("header:content"), 0o600)).To(Succeed())
 
-		status, _ := PutFile(context.Background(), http.DefaultClient, server.URL, ResolvedFile{Path: path})
+		status, _ := PutFile(context.Background(), server.Client(), server.URL, ResolvedFile{Path: path})
 		Expect(status).To(Equal(fvcommon.UploadStatusUploaded))
 		Expect(length).To(Equal(int64(14)))
 		Expect(body).To(Equal("header:content"))
@@ -203,11 +203,11 @@ var _ = Describe("Files", func() {
 		_, _ = handle.Seek(7, io.SeekStart)
 		resolved, rerr := ResolveFile(fvcommon.UploadFilesRequestColumn{Column: "doc", FileObject: handle})
 		Expect(rerr).To(BeNil())
-		status, _ = PutFile(context.Background(), http.DefaultClient, server.URL, resolved)
+		status, _ = PutFile(context.Background(), server.Client(), server.URL, resolved)
 		Expect(status).To(Equal(fvcommon.UploadStatusUploaded))
 		Expect(length).To(Equal(int64(14)))
 		Expect(body).To(Equal("header:content"))
-		status, _ = PutFile(context.Background(), http.DefaultClient, server.URL, ResolvedFile{Object: handle})
+		status, _ = PutFile(context.Background(), server.Client(), server.URL, ResolvedFile{Object: handle})
 		Expect(status).To(Equal(fvcommon.UploadStatusUploaded))
 		Expect(body).To(Equal("header:content"))
 		offset, err := handle.Seek(0, io.SeekCurrent)
@@ -216,7 +216,7 @@ var _ = Describe("Files", func() {
 
 		empty := filepath.Join(GinkgoT().TempDir(), "empty.txt")
 		Expect(os.WriteFile(empty, nil, 0o600)).To(Succeed())
-		status, _ = PutFile(context.Background(), http.DefaultClient, server.URL, ResolvedFile{Path: empty})
+		status, _ = PutFile(context.Background(), server.Client(), server.URL, ResolvedFile{Path: empty})
 		Expect(status).To(Equal(fvcommon.UploadStatusUploaded))
 		Expect(length).To(Equal(int64(0)))
 	})

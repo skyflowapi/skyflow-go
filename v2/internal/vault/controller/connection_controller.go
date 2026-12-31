@@ -12,11 +12,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
+	ce "github.com/skyflowapi/skyflow-go/common/errors"
 	"github.com/skyflowapi/skyflow-go/common/vaultclient"
 	constants "github.com/skyflowapi/skyflow-go/v2/internal/constants"
+	"github.com/skyflowapi/skyflow-go/v2/internal/helpers"
 	"github.com/skyflowapi/skyflow-go/v2/internal/validation"
-	"github.com/skyflowapi/skyflow-go/v2/serviceaccount"
 	"github.com/skyflowapi/skyflow-go/v2/utils/common"
 	errors "github.com/skyflowapi/skyflow-go/v2/utils/error"
 	"github.com/skyflowapi/skyflow-go/v2/utils/logger"
@@ -35,6 +37,75 @@ type ConnectionController struct {
 	Loglevel    *logger.LogLevel
 	Token       string
 	ApiKey      string
+	// mu guards the token, the credentials and the config: concurrent calls share the
+	// controller, and the client updates it in place.
+	mu authLock
+	// tokenKey is the credentialsKey the cached token was generated from.
+	tokenKey string
+	// tokenStale is set by ResetToken, so the next call drops the cached token.
+	tokenStale atomic.Bool
+}
+
+// prepare authenticates one call and returns its authorization header value and the
+// connection URL, read together so a concurrent update can't mix two configs. It stops
+// waiting for the lock or a bearer token when ctx ends.
+func (v *ConnectionController) prepare(ctx context.Context) (string, string, *errors.SkyflowError) {
+	type prepared struct{ authorization, url string }
+	result, err := runLocked(ctx, &v.mu, func() (prepared, *errors.SkyflowError) {
+		v.dropTokenIfStale()
+		if err := SetBearerTokenForConnectionControllerFunc(v); err != nil {
+			return prepared{}, err
+		}
+		authorization := v.Token
+		if v.ApiKey != "" {
+			authorization = v.ApiKey
+		}
+		return prepared{authorization: authorization, url: v.Config.ConnectionUrl}, nil
+	})
+	return result.authorization, result.url, err
+}
+
+// ResetToken drops the cached bearer token, so the next call generates a new one from the
+// current credentials. A 401 response calls it, so a rejected token isn't sent again.
+// It doesn't wait for a call in progress: the token is dropped when the next call prepares.
+func (v *ConnectionController) ResetToken() {
+	v.tokenStale.Store(true)
+}
+
+// dropTokenIfStale drops the cached token if ResetToken was called since the last call.
+// It must be called while holding mu.
+func (v *ConnectionController) dropTokenIfStale() {
+	if v.tokenStale.Swap(false) {
+		v.Token = ""
+		v.ApiKey = ""
+	}
+}
+
+// SetCommonCredentials replaces the client-level credentials and drops the cached token,
+// so the next call authenticates with them.
+func (v *ConnectionController) SetCommonCredentials(credentials *common.Credentials) {
+	v.mu.lock()
+	defer v.mu.unlock()
+	v.CommonCreds = credentials
+	v.Token = ""
+	v.ApiKey = ""
+	v.mu.forgetFailure()
+}
+
+// ApplyConfigUpdate merges an update into the connection config: new credentials, which
+// drop the cached token, and a new URL. Fields left unset keep their values.
+func (v *ConnectionController) ApplyConfigUpdate(updated common.ConnectionConfig) {
+	v.mu.lock()
+	defer v.mu.unlock()
+	if !isCredentialsEmpty(updated.Credentials) {
+		v.Config.Credentials = updated.Credentials
+		v.Token = ""
+		v.ApiKey = ""
+		v.mu.forgetFailure()
+	}
+	if updated.ConnectionUrl != "" {
+		v.Config.ConnectionUrl = updated.ConnectionUrl
+	}
 }
 
 var SetBearerTokenForConnectionControllerFunc = setBearerTokenForConnectionController
@@ -47,13 +118,15 @@ func setBearerTokenForConnectionController(v *ConnectionController) *errors.Skyf
 	if err != nil {
 		return err
 	}
-	if v.Token == "" || serviceaccount.IsExpired(v.Token) {
+	credsKey := credentialsKey(*credToUse)
+	if !tokenUsable(v.Token, v.tokenKey, credsKey) {
 		logger.Info(logs.GENERATE_BEARER_TOKEN_TRIGGERED)
 		token, err := GenerateToken(*credToUse)
 		if err != nil {
 			return err
 		}
 		v.Token = *token
+		v.tokenKey = credsKey
 	} else {
 		logger.Info(logs.REUSE_BEARER_TOKEN)
 	}
@@ -87,14 +160,14 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 	if er != nil {
 		return nil, er
 	}
-	err := SetBearerTokenForConnectionControllerFunc(v)
+	authorization, connectionUrl, err := v.prepare(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	// Step 2: Build Request URL
 	requestUrl := buildRequestURL(
-		v.Config.ConnectionUrl,
+		connectionUrl,
 		request.PathParams,
 	)
 
@@ -117,13 +190,16 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 	}
 
 	// Step 5: Set Headers
-	setHeaders(requestBody, *v, request)
+	setHeaders(requestBody, authorization, request)
 
 	// Step 6: Send Request
 	res, requestId, invokeErr := sendRequest(requestBody)
 	if invokeErr != nil {
 		logger.Error(logs.INVOKE_CONNECTION_REQUEST_REJECTED)
-		return nil, errors.NewSkyflowError(errors.INVALID_INPUT_CODE, fmt.Sprintf(errors.UNKNOWN_ERROR, invokeErr.Error()))
+		return nil, connectionCallError(helpers.WithoutURL(invokeErr))
+	}
+	if res.StatusCode == http.StatusUnauthorized {
+		v.ResetToken()
 	}
 	// Ensure response body is closed to prevent resource leaks
 	if res.Body != nil {
@@ -143,7 +219,8 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 			contentType := res.Header.Get("Content-Type")
 			data, err := io.ReadAll(res.Body)
 			if err != nil {
-				return nil, errors.NewSkyflowError(errors.INVALID_INPUT_CODE, errors.INVALID_RESPONSE)
+				logger.Error(logs.INVOKE_CONNECTION_REQUEST_REJECTED)
+				return nil, connectionCallError(err)
 			}
 			if strings.Contains(contentType, string(common.APPLICATIONXML)) || strings.Contains(contentType, string(common.TEXTORXML)) {
 				response.Data = string(data)
@@ -192,7 +269,38 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 		}
 		return &response, nil
 	}
-	return nil, errors.SkyflowApiError(*res)
+	if res.Body == nil {
+		return nil, errors.SkyflowApiError(*res)
+	}
+	// SkyflowApiError doesn't report why reading the body failed, so the reader records it.
+	body := &readErrorRecorder{ReadCloser: res.Body}
+	res.Body = body
+	apiErr := errors.SkyflowApiError(*res)
+	if body.err != nil {
+		logger.Error(logs.INVOKE_CONNECTION_REQUEST_REJECTED)
+		return nil, connectionCallError(body.err)
+	}
+	return nil, apiErr
+}
+
+// connectionCallError is the error of a connection call that got no complete response, such
+// as one that timed out. It keeps cause, so callers can match it with errors.Is.
+func connectionCallError(cause error) *errors.SkyflowError {
+	return ce.NewSkyflowErrorWithCause(errors.INVALID_INPUT_CODE, fmt.Sprintf(errors.UNKNOWN_ERROR, cause.Error()), cause)
+}
+
+// readErrorRecorder records the error, other than io.EOF, that ended reading a response body.
+type readErrorRecorder struct {
+	io.ReadCloser
+	err error
+}
+
+func (r *readErrorRecorder) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
 }
 
 // Utility Functions
@@ -461,12 +569,8 @@ func setQueryParams(request *http.Request, queryParams map[string]interface{}) *
 	request.URL.RawQuery = query.Encode()
 	return nil
 }
-func setHeaders(request *http.Request, api ConnectionController, invokeRequest common.InvokeConnectionRequest) {
-	if api.ApiKey != "" {
-		request.Header.Set(constants.HEADER_AUTHORIZATION, api.ApiKey)
-	} else {
-		request.Header.Set(constants.HEADER_AUTHORIZATION, api.Token)
-	}
+func setHeaders(request *http.Request, authorization string, invokeRequest common.InvokeConnectionRequest) {
+	request.Header.Set(constants.HEADER_AUTHORIZATION, authorization)
 
 	// Only set default content-type if not already set (preserve multipart boundary)
 	if request.Header.Get(constants.HEADER_CONTENT_TYPE) == "" {

@@ -2,8 +2,12 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/skyflowapi/skyflow-go/common/vaultclient"
 	constants "github.com/skyflowapi/skyflow-go/v2/internal/constants"
@@ -28,6 +32,82 @@ type VaultController struct {
 	ApiKey        string
 	ApiClient     client.Client
 	CustomHeaders map[common.CustomHeaderKey]string
+	// mu guards the token, the credentials, the config and ApiClient: concurrent calls
+	// share the controller, and the client updates it in place.
+	mu authLock
+	// tokenKey is the credentialsKey the cached token was generated from.
+	tokenKey string
+	// tokenStale is set by ResetToken, so the next call drops the cached token.
+	tokenStale atomic.Bool
+}
+
+// prepare builds the API client for one call and returns that call's own copy, so
+// concurrent calls never use each other's client, headers or token. It stops waiting for
+// the lock or a bearer token when ctx ends.
+func (v *VaultController) prepare(ctx context.Context, requestHeaders map[common.CustomHeaderKey]string) (client.Client, *skyflowError.SkyflowError) {
+	// Copied because the client is built after a cancelled call returns, when the caller may
+	// already be changing its headers.
+	headers := maps.Clone(requestHeaders)
+	return runLocked(ctx, &v.mu, func() (client.Client, *skyflowError.SkyflowError) {
+		v.dropTokenIfStale()
+		if err := CreateRequestClientFunc(v, headers); err != nil {
+			return client.Client{}, err
+		}
+		return v.ApiClient, nil
+	})
+}
+
+// ResetToken drops the cached bearer token, so the next call generates a new one from the
+// current credentials. A 401 response calls it, so a rejected token isn't sent again.
+// It doesn't wait for a call in progress: the token is dropped when the next call prepares.
+func (v *VaultController) ResetToken() {
+	v.tokenStale.Store(true)
+}
+
+// dropTokenIfStale drops the cached token if ResetToken was called since the last call.
+// It must be called while holding mu.
+func (v *VaultController) dropTokenIfStale() {
+	if v.tokenStale.Swap(false) {
+		v.Token = ""
+		v.ApiKey = ""
+	}
+}
+
+// SetCommonCredentials replaces the client-level credentials and drops the cached token,
+// so the next call authenticates with them.
+func (v *VaultController) SetCommonCredentials(credentials *common.Credentials) {
+	v.mu.lock()
+	defer v.mu.unlock()
+	v.CommonCreds = credentials
+	v.Token = ""
+	v.ApiKey = ""
+	v.mu.forgetFailure()
+}
+
+// ApplyConfigUpdate merges an update into the vault config. Only the fields set on
+// updated change, except Env, which is always applied. New credentials drop the cached
+// token. A URL set through either field replaces the stored one; a cluster ID without a
+// URL clears it, because a stored URL would take precedence over the cluster ID.
+func (v *VaultController) ApplyConfigUpdate(updated common.VaultConfig) {
+	v.mu.lock()
+	defer v.mu.unlock()
+	if !isCredentialsEmpty(updated.Credentials) {
+		v.Config.Credentials = updated.Credentials
+		v.Token = ""
+		v.ApiKey = ""
+		v.mu.forgetFailure()
+	}
+	if updated.BaseVaultUrl != "" || updated.BaseVaultURL != "" { //nolint:staticcheck // the deprecated field is still honoured
+		v.Config.BaseVaultUrl = updated.BaseVaultUrl
+		v.Config.BaseVaultURL = updated.BaseVaultURL //nolint:staticcheck // the deprecated field is still honoured
+	} else if updated.ClusterId != "" {
+		v.Config.BaseVaultUrl = ""
+		v.Config.BaseVaultURL = "" //nolint:staticcheck // the deprecated field is still honoured
+	}
+	if updated.ClusterId != "" {
+		v.Config.ClusterId = updated.ClusterId
+	}
+	v.Config.Env = updated.Env
 }
 
 var CreateRequestClientFunc = CreateRequestClient
@@ -66,6 +146,23 @@ func GenerateToken(credentials common.Credentials) (*string, *skyflowError.Skyfl
 	return &bearerToken, nil
 }
 
+// credentialsKey identifies credentials by their contents, so a change made in place, such as
+// to a Context map, is noticed.
+func credentialsKey(credentials common.Credentials) string {
+	raw, err := json.Marshal(credentials)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+// tokenUsable reports whether a cached token was generated from the credentials with key and
+// doesn't expire soon. An empty tokenKey means the token didn't come from GenerateToken.
+func tokenUsable(token, tokenKey, key string) bool {
+	return token != "" && (tokenKey == "" || tokenKey == key) &&
+		!helpers.Auth().ExpiresWithin(token, helpers.TokenRefreshMargin)
+}
+
 // SetBearerTokenForVaultController checks and updates the token if necessary.
 func SetBearerTokenForVaultController(v *VaultController) *skyflowError.SkyflowError {
 	// Validate token or generate a new one if expired or not set.
@@ -73,13 +170,15 @@ func SetBearerTokenForVaultController(v *VaultController) *skyflowError.SkyflowE
 	if err != nil {
 		return err
 	}
-	if v.Token == "" || serviceaccount.IsExpired(v.Token) {
+	credsKey := credentialsKey(*credToUse)
+	if !tokenUsable(v.Token, v.tokenKey, credsKey) {
 		logger.Info(logs.GENERATE_BEARER_TOKEN_TRIGGERED)
 		token, err := GenerateToken(*credToUse)
 		if err != nil {
 			return err
 		}
 		v.Token = *token
+		v.tokenKey = credsKey
 	} else {
 		logger.Info(logs.REUSE_BEARER_TOKEN)
 	}
@@ -143,6 +242,7 @@ func CreateRequestClient(v *VaultController, requestHeaders map[common.CustomHea
 		option.WithToken(token),
 		option.WithMaxAttempts(1),
 		option.WithHTTPHeader(header),
+		option.WithHTTPClient(helpers.FinalResponseClient(helpers.UnauthorizedHook(http.DefaultClient, v.ResetToken))),
 	)
 
 	v.ApiClient = *client
@@ -173,8 +273,8 @@ func isCredentialsEmpty(creds common.Credentials) bool {
 		creds.Token == "" && creds.ApiKey == ""
 }
 
-func (v *VaultController) callBulkInsertAPI(ctx context.Context, body vaultapis.RecordServiceInsertRecordBody, table string) (*vaultapis.V1InsertRecordResponse, error) {
-	bulkResp, err := v.ApiClient.Records.WithRawResponse.RecordServiceInsertRecord(ctx, v.Config.VaultId, table, &body)
+func (v *VaultController) callBulkInsertAPI(ctx context.Context, apiClient client.Client, body vaultapis.RecordServiceInsertRecordBody, table string) (*vaultapis.V1InsertRecordResponse, error) {
+	bulkResp, err := apiClient.Records.WithRawResponse.RecordServiceInsertRecord(ctx, v.Config.VaultId, table, &body)
 	if err != nil {
 		return nil, err
 	}
@@ -185,8 +285,8 @@ func (v *VaultController) callBulkInsertAPI(ctx context.Context, body vaultapis.
 	return insertRecordRes, nil
 }
 
-func (v *VaultController) callBatchInsertAPI(ctx context.Context, body vaultapis.RecordServiceBatchOperationBody) (*core.Response[*vaultapis.V1BatchOperationResponse], error) {
-	batchResp, err := v.ApiClient.Records.WithRawResponse.RecordServiceBatchOperation(ctx, v.Config.VaultId, &body)
+func (v *VaultController) callBatchInsertAPI(ctx context.Context, apiClient client.Client, body vaultapis.RecordServiceBatchOperationBody) (*core.Response[*vaultapis.V1BatchOperationResponse], error) {
+	batchResp, err := apiClient.Records.WithRawResponse.RecordServiceBatchOperation(ctx, v.Config.VaultId, &body)
 	if err != nil {
 		return nil, err
 	}
@@ -210,9 +310,9 @@ func (v *VaultController) Insert(ctx context.Context, request common.InsertReque
 	// Initialize the response structure
 	var resp common.InsertResponse
 	var insertedFields, errors []map[string]interface{}
-	// Create the API client
-	if err := CreateRequestClientFunc(v, options.CustomHeaders); err != nil {
-		return nil, err
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
+	if prepErr != nil {
+		return nil, prepErr
 	}
 	if options.ContinueOnError {
 		// Batch insert handling
@@ -220,7 +320,7 @@ func (v *VaultController) Insert(ctx context.Context, request common.InsertReque
 		if bodyErr != nil {
 			return nil, skyflowError.NewSkyflowError(skyflowError.INVALID_INPUT_CODE, fmt.Sprintf("%v", bodyErr))
 		}
-		batchResp, apiErr := v.callBatchInsertAPI(ctx, *body)
+		batchResp, apiErr := v.callBatchInsertAPI(ctx, apiClient, *body)
 		logger.Info(logs.INSERT_BATCH_REQUEST_RESOLVED)
 
 		var header http.Header
@@ -261,7 +361,7 @@ func (v *VaultController) Insert(ctx context.Context, request common.InsertReque
 		if bodyErr != nil {
 			return nil, bodyErr
 		}
-		bulkResp, bulkErr := v.callBulkInsertAPI(ctx, *body, request.Table)
+		bulkResp, bulkErr := v.callBulkInsertAPI(ctx, apiClient, *body, request.Table)
 		logger.Info(logs.INSERT_BATCH_REQUEST_RESOLVED)
 		if bulkErr != nil {
 			header, _ := helpers.GetHeader(bulkErr)
@@ -297,12 +397,13 @@ func (v *VaultController) Detokenize(ctx context.Context, request common.Detoken
 		return nil, er
 	}
 
-	if err := CreateRequestClientFunc(v, options.CustomHeaders); err != nil {
-		return nil, err
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
+	if prepErr != nil {
+		return nil, prepErr
 	}
 
 	payload := helpers.GetDetokenizePayload(request, options)
-	detokenizeApiRes, apiErr := v.ApiClient.Tokens.WithRawResponse.RecordServiceDetokenize(ctx, v.Config.VaultId, &payload)
+	detokenizeApiRes, apiErr := apiClient.Tokens.WithRawResponse.RecordServiceDetokenize(ctx, v.Config.VaultId, &payload)
 	var header http.Header
 
 	if apiErr != nil {
@@ -373,8 +474,9 @@ func (v *VaultController) Get(ctx context.Context, request common.GetRequest, op
 		return nil, er
 	}
 	var data []map[string]interface{}
-	if err := CreateRequestClientFunc(v, options.CustomHeaders); err != nil {
-		return nil, err
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
+	if prepErr != nil {
+		return nil, prepErr
 	}
 	req := vaultapis.RecordServiceBulkGetRecordRequest{}
 	var ids []*string
@@ -434,7 +536,7 @@ func (v *VaultController) Get(ctx context.Context, request common.GetRequest, op
 	}
 
 	// Execute the query
-	getApiRes, apiErr := v.ApiClient.Records.WithRawResponse.RecordServiceBulkGetRecord(ctx, v.Config.VaultId, request.Table, &req)
+	getApiRes, apiErr := apiClient.Records.WithRawResponse.RecordServiceBulkGetRecord(ctx, v.Config.VaultId, request.Table, &req)
 	if apiErr != nil {
 		logger.Error(logs.GET_REQUEST_REJECTED)
 		header, _ := helpers.GetHeader(apiErr)
@@ -469,12 +571,13 @@ func (v *VaultController) Delete(ctx context.Context, request common.DeleteReque
 		return nil, er
 	}
 
-	if err := CreateRequestClientFunc(v, options.CustomHeaders); err != nil {
-		return nil, err
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
+	if prepErr != nil {
+		return nil, prepErr
 	}
 	reqBody := vaultapis.RecordServiceBulkDeleteRecordBody{}
 	reqBody.SkyflowIds = request.Ids
-	deleteApiRes, apiErr := v.ApiClient.Records.WithRawResponse.RecordServiceBulkDeleteRecord(ctx, v.Config.VaultId, request.Table, &reqBody)
+	deleteApiRes, apiErr := apiClient.Records.WithRawResponse.RecordServiceBulkDeleteRecord(ctx, v.Config.VaultId, request.Table, &reqBody)
 
 	if apiErr != nil {
 		logger.Error(logs.DELETE_REQUEST_REJECTED)
@@ -506,12 +609,13 @@ func (v *VaultController) Query(ctx context.Context, queryRequest common.QueryRe
 	}
 	var fields []map[string]interface{}
 
-	if err := CreateRequestClientFunc(v, options.CustomHeaders); err != nil {
-		return nil, err
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
+	if prepErr != nil {
+		return nil, prepErr
 	}
 	body := vaultapis.QueryServiceExecuteQueryBody{}
 	body.Query = &queryRequest.Query
-	queryApiRes, apiErr := v.ApiClient.Query.WithRawResponse.QueryServiceExecuteQuery(ctx, v.Config.VaultId, &body)
+	queryApiRes, apiErr := apiClient.Query.WithRawResponse.QueryServiceExecuteQuery(ctx, v.Config.VaultId, &body)
 	if apiErr != nil {
 		logger.Error(logs.QUERY_REQUEST_REJECTED)
 		header, _ := helpers.GetHeader(apiErr)
@@ -545,8 +649,9 @@ func (v *VaultController) Update(ctx context.Context, request common.UpdateReque
 	if er := validation.ValidateCustomHeaders(v.CustomHeaders, constants.CLIENT_HEADER_MESSAGE_PREFIX); er != nil {
 		return nil, er
 	}
-	if err := CreateRequestClientFunc(v, options.CustomHeaders); err != nil {
-		return nil, err
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
+	if prepErr != nil {
+		return nil, prepErr
 	}
 	payload := vaultapis.RecordServiceUpdateRecordBody{}
 	tokenMode, tokenError := helpers.SetTokenMode(options.TokenMode)
@@ -565,7 +670,7 @@ func (v *VaultController) Update(ctx context.Context, request common.UpdateReque
 		record.Tokens = request.Tokens
 	}
 	payload.Record = &record
-	updateApiRes, apiErr := v.ApiClient.Records.WithRawResponse.RecordServiceUpdateRecord(ctx, v.Config.VaultId, request.Table, skyflowId, &payload)
+	updateApiRes, apiErr := apiClient.Records.WithRawResponse.RecordServiceUpdateRecord(ctx, v.Config.VaultId, request.Table, skyflowId, &payload)
 
 	if apiErr != nil {
 		logger.Error(logs.UPDATE_REQUEST_REJECTED)
@@ -609,11 +714,12 @@ func (v *VaultController) Tokenize(ctx context.Context, request []common.Tokeniz
 	if err := validation.ValidateCustomHeaders(v.CustomHeaders, constants.CLIENT_HEADER_MESSAGE_PREFIX); err != nil {
 		return nil, err
 	}
-	if err := CreateRequestClientFunc(v, options.CustomHeaders); err != nil {
-		return nil, err
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
+	if prepErr != nil {
+		return nil, prepErr
 	}
 	payload := helpers.GetTokenizePayload(request)
-	tokenizeApiRes, apiErr := v.ApiClient.Tokens.WithRawResponse.RecordServiceTokenize(ctx, v.Config.VaultId, &payload)
+	tokenizeApiRes, apiErr := apiClient.Tokens.WithRawResponse.RecordServiceTokenize(ctx, v.Config.VaultId, &payload)
 
 	if apiErr != nil {
 		logger.Error(logs.TOKENIZE_REQUEST_REJECTED)
@@ -643,8 +749,9 @@ func (v *VaultController) UploadFile(ctx context.Context, request common.FileUpl
 		return nil, err
 	}
 
-	if err := CreateRequestClientFunc(v, options.CustomHeaders); err != nil {
-		return nil, err
+	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
+	if prepErr != nil {
+		return nil, prepErr
 	}
 	file, fileObjError := helpers.GetFileForFileUpload(request)
 	if fileObjError != nil {
@@ -660,7 +767,7 @@ func (v *VaultController) UploadFile(ctx context.Context, request common.FileUpl
 	payload.ColumnName = request.ColumnName
 	payload.TableName = request.Table
 
-	fileResp, fileErr := v.ApiClient.Records.WithRawResponse.UploadFileV2(ctx, v.Config.VaultId, &payload)
+	fileResp, fileErr := apiClient.Records.WithRawResponse.UploadFileV2(ctx, v.Config.VaultId, &payload)
 
 	if fileErr != nil {
 		logger.Error(logs.UPLOAD_FILE_REQUEST_REJECTED)

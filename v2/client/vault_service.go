@@ -10,11 +10,12 @@ import (
 )
 
 type vaultService struct {
-	config      *common.VaultConfig
-	logLevel    *logger.LogLevel
-	controller  *controller.VaultController
+	config   *common.VaultConfig
+	logLevel *logger.LogLevel
+	// controller is set once, by Skyflow.Vault under the client's lock, before the service
+	// is handed out, so calls through the service read it without a lock of their own.
+	controller *controller.VaultController
 }
-
 
 func (v *vaultService) Insert(ctx context.Context, request common.InsertRequest, options common.InsertOptions) (*common.InsertResponse, *skyflowError.SkyflowError) {
 	res, err := v.controller.Insert(ctx, request, options)

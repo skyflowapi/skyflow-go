@@ -56,6 +56,7 @@ const (
 // Per-column and per-record upload errors.
 const (
 	NO_SIGNED_URL_ERROR            = "No signed URL was returned for this column; file was not uploaded."
+	INSECURE_SIGNED_URL_ERROR      = "PUT failed: the signed URL is not an https URL"
 	UPLOAD_COLUMNS_FAILED_ERROR    = "%d of %d files were not uploaded. See each column for details."
 	UPLOAD_RESPONSE_MISMATCH_ERROR = "Upload response did not match the request; file was not uploaded."
 )
