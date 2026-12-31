@@ -7,7 +7,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/onsi/ginkgo/v2 v2.23.4
 	github.com/onsi/gomega v1.38.0
-	github.com/skyflowapi/skyflow-go/common v0.0.0-20261117133614-ee737e4384cd
+	github.com/skyflowapi/skyflow-go/common v0.0.0-20261216112925-db6f1150d810
 	github.com/stretchr/testify v1.8.4
 )
 

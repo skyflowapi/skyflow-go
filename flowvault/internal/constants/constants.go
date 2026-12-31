@@ -10,10 +10,10 @@ const (
 	SANDBOX_DOMAIN         = ".skyvault.skyflowapis-preview.com"
 	PROD_DOMAIN            = ".skyvault.skyflowapis.com"
 	SDK_NAME               = "Skyflow FlowVault Go SDK "
-	SDK_VERSION            = "1.0.0" // flowvault module version without the "v"; bump with each flowvault/vX.Y.Z tag
+	SDK_VERSION            = "1.0.1" // flowvault module version without the "v"; bump with each flowvault/vX.Y.Z tag
 	METRICS_SDK_NAME       = "skyflow-flowvault-go"
 	SDK_PREFIX             = SDK_NAME + SDK_VERSION
-	SDK_LOG_PREFIX         = "[" + SDK_PREFIX + "] " // e.g. "[Skyflow FlowVault Go SDK 1.0.0] "
+	SDK_LOG_PREFIX         = "[" + SDK_PREFIX + "] " // e.g. "[Skyflow FlowVault Go SDK 1.0.1] "
 
 	// sky-metadata header keys, the same in every Skyflow SDK.
 	SDK_METADATA_KEY_NAME_VERSION    = "sdk_name_version"
@@ -56,6 +56,7 @@ const (
 // Per-column and per-record upload errors.
 const (
 	NO_SIGNED_URL_ERROR            = "No signed URL was returned for this column; file was not uploaded."
+	INSECURE_SIGNED_URL_ERROR      = "PUT failed: the signed URL is not an https URL"
 	UPLOAD_COLUMNS_FAILED_ERROR    = "%d of %d files were not uploaded. See each column for details."
 	UPLOAD_RESPONSE_MISMATCH_ERROR = "Upload response did not match the request; file was not uploaded."
 )

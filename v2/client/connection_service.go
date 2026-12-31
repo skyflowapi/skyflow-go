@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+
 	"github.com/skyflowapi/skyflow-go/v2/internal/vault/controller"
 	"github.com/skyflowapi/skyflow-go/v2/utils/common"
 	skyflowError "github.com/skyflowapi/skyflow-go/v2/utils/error"
@@ -9,8 +10,9 @@ import (
 )
 
 type connectionService struct {
-	config     *common.ConnectionConfig
-	logLevel   *logger.LogLevel
+	config   *common.ConnectionConfig
+	logLevel *logger.LogLevel
+	// controller is set once, by Skyflow.Connection under the client's lock, as in vaultService.
 	controller *controller.ConnectionController
 }
 

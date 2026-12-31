@@ -1,5 +1,5 @@
 # Description
-> **This is the current, recommended version of the Skyflow SDK.** V2.2.0 brings flexible auth, multi-vault support, native data types, rich error diagnostics, and the Detect APIs for de-identifying and re-identifying strings and files.
+> **This is the current, recommended version of the Skyflow SDK.** V2.2.1 brings flexible auth, multi-vault support, native data types, rich error diagnostics, and the Detect APIs for de-identifying and re-identifying strings and files.
 >
 > :warning: **skyflow-go v1 reached End of Life on October 31, 2026 and is no longer supported.** It will not receive any further security patches, bug fixes, or updates. Please upgrade to the latest skyflow-go v2 [![Latest skyflow-go v2 release](https://img.shields.io/github/v/release/skyflowapi/skyflow-go?filter=v2.*&sort=semver&label=latest)](https://github.com/skyflowapi/skyflow-go/releases?q=tag%3Av2&expanded=false) using the **[Migration Guide](./docs/migrate_to_v2.md)**.
 
@@ -2417,6 +2417,10 @@ Sample response:
 
 After the Skyflow client is initialized, you can add, update, retrieve, and remove vault and connection configurations at runtime without recreating the client.
 
+A client, and the vault, connection and Detect services it returns, can be used from several goroutines at once, also while configurations or credentials are being updated.
+
+A call that fails without a response returns a `SkyflowError` whose cause you can check with `errors.Is`, for example `errors.Is(err, context.DeadlineExceeded)` when the call's context reached its deadline. The vault may still have applied such a call, for example an insert.
+
 ### Vault management
 
 | Method | Description |
@@ -2424,7 +2428,7 @@ After the Skyflow client is initialized, you can add, update, retrieve, and remo
 | `AddVaultConfig(config VaultConfig)` | Add a new vault after initialization |
 | `RemoveVaultConfig(vaultId string)` | Remove a vault by ID |
 | `UpdateVaultConfig(config VaultConfig)` | Update an existing vault configuration |
-| `GetVaultConfig(vaultId string)` | Retrieve a vault configuration by ID |
+| `GetVaultConfig(vaultId string)` | Retrieve a copy of a vault configuration by ID. Changing the copy doesn't change the client; use `UpdateVaultConfig` |
 
 ```go
 import (
@@ -2473,8 +2477,8 @@ if err := skyflowClient.RemoveVaultConfig("<VAULT_ID>"); err != nil {
 |--------|-------------|
 | `AddConnectionConfig(config ConnectionConfig)` | Add a new connection after initialization |
 | `RemoveConnectionConfig(connId string)` | Remove a connection by ID |
-| `UpdateConnectionConfig(config ConnectionConfig)` | Update an existing connection configuration |
-| `GetConnectionConfig(connId string)` | Retrieve a connection configuration by ID |
+| `UpdateConnectionConfig(config ConnectionConfig)` | Update the credentials or URL of an existing connection. Fields the update leaves empty keep their current values |
+| `GetConnectionConfig(connId string)` | Retrieve a copy of a connection configuration by ID. Changing the copy doesn't change the client; use `UpdateConnectionConfig` |
 
 ### Credential management
 

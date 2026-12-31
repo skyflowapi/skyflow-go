@@ -25,4 +25,5 @@ const (
 	QUERY_RECORD_LIMIT_REACHED       = SDK_LOG_PREFIX + "Query returned %d rows, the most the vault returns in one call; more rows may match. Use LIMIT and OFFSET in the query to page through them."
 	INCOMPLETE_UPLOAD_FILES_RESPONSE = SDK_LOG_PREFIX + "The upload response has a different number of records than the request, so no file was uploaded."
 	UPLOAD_FILES_RECORD_MISMATCH     = SDK_LOG_PREFIX + "Upload response record %d does not match its request record, so its files were not uploaded."
+	INVALID_SIGNED_URL               = SDK_LOG_PREFIX + "Signed URL for column %s is not a valid https URL. File was not uploaded."
 )

@@ -72,16 +72,16 @@ All mutating methods return `*SkyflowError` (nil on success) unless the table no
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `AddVaultConfig(VaultConfig)` | `*SkyflowError` | Add a vault after initialization. |
-| `GetVaultConfig(vaultId string)` | `(*VaultConfig, *SkyflowError)` | Retrieve a vault configuration by ID. |
-| `UpdateVaultConfig(VaultConfig)` | `*SkyflowError` | Replace an existing vault configuration (matched by `VaultId`). |
+| `GetVaultConfig(vaultId string)` | `(*VaultConfig, *SkyflowError)` | Get a copy of a vault configuration by ID. Changing the copy doesn't change the client: use `UpdateVaultConfig`. |
+| `UpdateVaultConfig(VaultConfig)` | `*SkyflowError` | Update an existing vault configuration, matched by `VaultId`. Fields left empty keep their values, except `Env`, which is always applied. A cluster ID without a URL clears a stored URL. |
 | `RemoveVaultConfig(vaultId string)` | `*SkyflowError` | Remove a vault configuration. |
 | `AddConnectionConfig(ConnectionConfig)` | `*SkyflowError` | Add a connection after initialization. |
-| `GetConnectionConfig(connId string)` | `(*ConnectionConfig, *SkyflowError)` | Retrieve a connection configuration by ID. |
-| `UpdateConnectionConfig(ConnectionConfig)` | `*SkyflowError` | Replace an existing connection configuration. |
+| `GetConnectionConfig(connId string)` | `(*ConnectionConfig, *SkyflowError)` | Get a copy of a connection configuration by ID. Changing the copy doesn't change the client: use `UpdateConnectionConfig`. |
+| `UpdateConnectionConfig(ConnectionConfig)` | `*SkyflowError` | Update an existing connection configuration, matched by `ConnectionId`. Fields left empty keep their values. |
 | `RemoveConnectionConfig(connectionId string)` | `*SkyflowError` | Remove a connection configuration. |
 | `AddSkyflowCredentials(Credentials)` | `*SkyflowError` | Set client-level credentials. |
 | `UpdateSkyflowCredentials(Credentials)` | `*SkyflowError` | Replace client-level credentials. |
-| `GetSkyflowCredentials()` | `*Credentials` | Get the current client-level credentials. |
+| `GetSkyflowCredentials()` | `*Credentials` | Get a copy of the client-level credentials, or nil if none are set. Changing the copy doesn't change the client: use `UpdateSkyflowCredentials`. |
 | `GetLoglevel()` | `*LogLevel` | Get the current log level. |
 | `UpdateLogLevel(LogLevel)` | — | Change the log level at runtime. |
 

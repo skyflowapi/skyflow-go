@@ -11,7 +11,7 @@ const (
 	GRANT_TYPE             = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 	SDK_LOG_PREFIX         = "[ " + SDK_PREFIX + " ] "
 	SDK_NAME               = "Skyflow Go SDK "
-	SDK_VERSION            = "v2.2.0"
+	SDK_VERSION            = "v2.2.1"
 	SDK_PREFIX             = SDK_NAME + SDK_VERSION
 	ERROR_FROM_CLIENT      = "error-from-client"
 	REQUEST_KEY            = "X-Request-Id"
@@ -181,4 +181,7 @@ const (
 	API_TOKENIZED_DATA         = "tokenized_data"
 	TOKENIZED_DATA         = "TokenizedData"
 	UPDATE_SKYFLOW_ID	   = "skyflowId"
+	// TOKEN_REFRESH_MARGIN_SECONDS is how long before a cached bearer token expires a call
+	// generates a new one, so a token doesn't expire while a call is using it.
+	TOKEN_REFRESH_MARGIN_SECONDS = 120
 )

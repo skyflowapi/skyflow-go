@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -22,6 +24,26 @@ var (
 	testApiKey  = testutil.Resource("client_api_key.txt")
 	vaultApiKey = testutil.Resource("vault_api_key.txt")
 )
+
+// Signed upload URLs must use https, so the fake vault that serves them is a TLS server.
+// Every httptest TLS server shares one test certificate, and the SDK's transports copy
+// http.DefaultTransport when they are first built, so the suite makes it trust that
+// certificate before any call.
+var (
+	certServer       *httptest.Server
+	defaultTransport http.RoundTripper
+)
+
+var _ = BeforeSuite(func() {
+	certServer = httptest.NewTLSServer(http.NotFoundHandler())
+	defaultTransport = http.DefaultTransport
+	http.DefaultTransport = certServer.Client().Transport
+})
+
+var _ = AfterSuite(func() {
+	http.DefaultTransport = defaultTransport
+	certServer.Close()
+})
 
 var _ = Describe("SetupRequest", func() {
 	It("uses the client API key and the call's custom headers", func() {
