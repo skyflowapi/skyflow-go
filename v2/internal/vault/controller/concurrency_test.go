@@ -17,7 +17,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/skyflowapi/skyflow-go/v2/internal/helpers"
 	. "github.com/skyflowapi/skyflow-go/v2/internal/vault/controller"
 	. "github.com/skyflowapi/skyflow-go/v2/utils/common"
 	skyflowError "github.com/skyflowapi/skyflow-go/v2/utils/error"
@@ -33,7 +32,7 @@ func echoServer() *httptest.Server {
 }
 
 // slowServer answers after delay, or as soon as the caller gives up. Tests give it a
-// delay far longer than their bound, so only the timeout under test can end a call in time.
+// delay far longer than their bound, so only the deadline under test can end a call in time.
 func slowServer(delay time.Duration) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The server only notices that the caller hung up once the body has been read.
@@ -125,49 +124,17 @@ var _ = Describe("VaultController shared by concurrent calls", func() {
 		Expect(vault.Config.BaseVaultUrl).To(BeEmpty())
 	})
 
-	Describe("the default timeout", func() {
-		var server *httptest.Server
-		var previousTimeout time.Duration
-		BeforeEach(func() {
-			server = slowServer(time.Minute)
-			previousTimeout = helpers.DefaultCallTimeout
-			helpers.DefaultCallTimeout = 50 * time.Millisecond
-		})
-		AfterEach(func() {
-			helpers.DefaultCallTimeout = previousTimeout
-			server.Close()
-		})
-
-		It("bounds a call whose context has no deadline, with the code such a failure always had", func() {
-			vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
-			start := time.Now()
-			_, err := vault.Query(context.Background(), query, QueryOptions{})
-			Expect(err).ToNot(BeNil())
-			Expect(err.GetHttpCode()).To(Equal(string(skyflowError.INVALID_INPUT_CODE)))
-			Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
-		})
-
-		It("bounds a call with the client's Timeout instead of the default", func() {
-			helpers.DefaultCallTimeout = time.Minute
-			vault := &VaultController{
-				Config:     &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}},
-				HttpConfig: HttpConfig{Timeout: 50 * time.Millisecond},
-			}
-			start := time.Now()
-			_, err := vault.Query(context.Background(), query, QueryOptions{})
-			Expect(err).ToNot(BeNil())
-			Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
-		})
-
-		It("leaves a call with its caller's deadline instead", func() {
-			vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
-			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-			defer cancel()
-			start := time.Now()
-			_, err := vault.Query(ctx, query, QueryOptions{})
-			Expect(err).ToNot(BeNil())
-			Expect(time.Since(start)).To(BeNumerically(">=", 250*time.Millisecond))
-		})
+	It("ends a call at its caller's deadline, with the code such a failure always had", func() {
+		server := slowServer(time.Minute)
+		defer server.Close()
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: server.URL, Credentials: Credentials{ApiKey: "sky-token"}}}
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := vault.Query(ctx, query, QueryOptions{})
+		Expect(err).ToNot(BeNil())
+		Expect(err.GetHttpCode()).To(Equal(string(skyflowError.INVALID_INPUT_CODE)))
+		Expect(time.Since(start)).To(And(BeNumerically(">=", 250*time.Millisecond), BeNumerically("<", 10*time.Second)))
 	})
 
 	// The vault calls make one attempt. An error response the generated client would retry
@@ -267,28 +234,14 @@ var _ = Describe("ConnectionController shared by concurrent calls", func() {
 		Expect(connection.Token).To(Equal("kept"))
 	})
 
-	It("bounds a call with the client's Timeout", func() {
+	It("ends a call at its caller's deadline", func() {
 		server := slowServer(time.Minute)
 		defer server.Close()
-		connection := &ConnectionController{
-			Config:     &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL},
-			HttpConfig: HttpConfig{Timeout: 50 * time.Millisecond},
-		}
-		start := time.Now()
-		_, err := connection.Invoke(context.Background(), request)
-		Expect(err).ToNot(BeNil())
-		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
-	})
-
-	It("bounds a call with the default timeout", func() {
-		server := slowServer(time.Minute)
-		defer server.Close()
-		previousTimeout := helpers.DefaultCallTimeout
-		helpers.DefaultCallTimeout = 50 * time.Millisecond
-		defer func() { helpers.DefaultCallTimeout = previousTimeout }()
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
 		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL}}
 		start := time.Now()
-		_, err := connection.Invoke(context.Background(), request)
+		_, err := connection.Invoke(ctx, request)
 		Expect(err).ToNot(BeNil())
 		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
 	})
@@ -625,7 +578,7 @@ var _ = Describe("Token preparation failures and renewal", func() {
 		Expect(requests.Load()).To(Equal(int32(2)))
 	})
 
-	It("bounds the wait for the token by the call's timeout", func() {
+	It("bounds the wait for the token by the call's deadline", func() {
 		release := make(chan struct{})
 		returned := make(chan struct{})
 		// The token request keeps running after the call gives up: it is let finish before
@@ -639,9 +592,11 @@ var _ = Describe("Token preparation failures and renewal", func() {
 			<-release
 			return nil
 		}
-		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID"}, HttpConfig: HttpConfig{Timeout: 100 * time.Millisecond}}
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID"}}
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
 		start := time.Now()
-		_, err := vault.Query(context.Background(), query, QueryOptions{})
+		_, err := vault.Query(ctx, query, QueryOptions{})
 		Expect(err).ToNot(BeNil())
 		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
 		Expect(time.Since(start)).To(BeNumerically("<", 2*time.Second))
@@ -717,13 +672,12 @@ var _ = Describe("Connection call failures", func() {
 	})
 
 	It("leaves the URL out of a transport error and keeps the cause", func() {
-		previousTimeout := helpers.DefaultCallTimeout
-		helpers.DefaultCallTimeout = 50 * time.Millisecond
-		defer func() { helpers.DefaultCallTimeout = previousTimeout }()
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
 		server := slowServer(time.Minute)
 		defer server.Close()
 		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: server.URL + "/{card}"}}
-		_, err := connection.Invoke(context.Background(), request)
+		_, err := connection.Invoke(ctx, request)
 		Expect(err).ToNot(BeNil())
 		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
 		Expect(err.GetMessage()).ToNot(ContainSubstring("4111111111111111"))
@@ -766,13 +720,13 @@ var _ = Describe("A call that ends while its response body is being read", func(
 			<-r.Context().Done()
 		}))
 	}
-	queryVault := func(ctx context.Context, url string, config HttpConfig) *skyflowError.SkyflowError {
-		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: url, Credentials: Credentials{ApiKey: "key"}}, HttpConfig: config}
+	queryVault := func(ctx context.Context, url string) *skyflowError.SkyflowError {
+		vault := &VaultController{Config: &VaultConfig{VaultId: "vaultID", BaseVaultUrl: url, Credentials: Credentials{ApiKey: "key"}}}
 		_, err := vault.Query(ctx, QueryRequest{Query: "SELECT * FROM persons"}, QueryOptions{})
 		return err
 	}
-	invokeConnection := func(ctx context.Context, url string, config HttpConfig) *skyflowError.SkyflowError {
-		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: url, Credentials: Credentials{ApiKey: "key"}}, HttpConfig: config}
+	invokeConnection := func(ctx context.Context, url string) *skyflowError.SkyflowError {
+		connection := &ConnectionController{Config: &ConnectionConfig{ConnectionId: "conn", ConnectionUrl: url, Credentials: Credentials{ApiKey: "key"}}}
 		_, err := connection.Invoke(ctx, InvokeConnectionRequest{Method: POST, Body: map[string]interface{}{"data": "test"}})
 		return err
 	}
@@ -791,12 +745,14 @@ var _ = Describe("A call that ends while its response body is being read", func(
 		CreateRequestClientFunc, SetBearerTokenForConnectionControllerFunc = originalClient, originalToken
 	})
 
-	type call func(context.Context, string, HttpConfig) *skyflowError.SkyflowError
+	type call func(context.Context, string) *skyflowError.SkyflowError
 	DescribeTable("keeps context.DeadlineExceeded as the cause of a timeout",
 		func(send call, status int, contentType string) {
 			server := stallingServer(status, contentType)
 			defer server.Close()
-			err := send(context.Background(), server.URL, HttpConfig{Timeout: timeout})
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			err := send(ctx, server.URL)
 			Expect(err).ToNot(BeNil())
 			Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
 			Expect(err.GetHttpCode()).To(Equal("400"))
@@ -820,7 +776,7 @@ var _ = Describe("A call that ends while its response body is being read", func(
 			defer cancel()
 			timer := time.AfterFunc(timeout, cancel)
 			defer timer.Stop()
-			err := send(ctx, server.URL, HttpConfig{})
+			err := send(ctx, server.URL)
 			Expect(err).ToNot(BeNil())
 			Expect(errors.Is(err, context.Canceled)).To(BeTrue())
 		},
@@ -836,7 +792,7 @@ var _ = Describe("A call that ends while its response body is being read", func(
 			_, _ = w.Write([]byte(`{"error":{"http_code":500,"message":"server failed"}}`))
 		}))
 		defer server.Close()
-		err := invokeConnection(context.Background(), server.URL, HttpConfig{})
+		err := invokeConnection(context.Background(), server.URL)
 		Expect(err).ToNot(BeNil())
 		Expect(err.GetHttpCode()).To(Equal("500"))
 		Expect(err.GetMessage()).To(ContainSubstring("server failed"))

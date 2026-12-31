@@ -30,8 +30,6 @@ type VaultController struct {
 	ApiKey        string
 	ApiClient     client.Client
 	CustomHeaders map[common.CustomHeaderKey]string
-	// HttpConfig holds the client-level timeouts.
-	HttpConfig common.HttpConfig
 	// mu guards the token, the credentials, the config and ApiClient: concurrent calls
 	// share the controller, and the client updates it in place.
 	mu authLock
@@ -221,7 +219,7 @@ func CreateRequestClient(v *VaultController, requestHeaders map[common.CustomHea
 		option.WithToken(token),
 		option.WithMaxAttempts(1),
 		option.WithHTTPHeader(header),
-		option.WithHTTPClient(helpers.FinalResponseClient(helpers.UnauthorizedHook(helpers.NewCallClient(v.HttpConfig), v.ResetToken))),
+		option.WithHTTPClient(helpers.FinalResponseClient(helpers.UnauthorizedHook(helpers.CallClient{}, v.ResetToken))),
 	)
 
 	v.ApiClient = *client
@@ -289,8 +287,6 @@ func (v *VaultController) Insert(ctx context.Context, request common.InsertReque
 	// Initialize the response structure
 	var resp common.InsertResponse
 	var insertedFields, errors []map[string]interface{}
-	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
-	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -378,8 +374,6 @@ func (v *VaultController) Detokenize(ctx context.Context, request common.Detoken
 		return nil, er
 	}
 
-	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
-	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -457,8 +451,6 @@ func (v *VaultController) Get(ctx context.Context, request common.GetRequest, op
 		return nil, er
 	}
 	var data []map[string]interface{}
-	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
-	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -556,8 +548,6 @@ func (v *VaultController) Delete(ctx context.Context, request common.DeleteReque
 		return nil, er
 	}
 
-	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
-	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -596,8 +586,6 @@ func (v *VaultController) Query(ctx context.Context, queryRequest common.QueryRe
 	}
 	var fields []map[string]interface{}
 
-	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
-	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -638,8 +626,6 @@ func (v *VaultController) Update(ctx context.Context, request common.UpdateReque
 	if er := validation.ValidateCustomHeaders(v.CustomHeaders, constants.CLIENT_HEADER_MESSAGE_PREFIX); er != nil {
 		return nil, er
 	}
-	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
-	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -705,8 +691,6 @@ func (v *VaultController) Tokenize(ctx context.Context, request []common.Tokeniz
 	if err := validation.ValidateCustomHeaders(v.CustomHeaders, constants.CLIENT_HEADER_MESSAGE_PREFIX); err != nil {
 		return nil, err
 	}
-	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
-	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr
@@ -742,8 +726,6 @@ func (v *VaultController) UploadFile(ctx context.Context, request common.FileUpl
 		return nil, err
 	}
 
-	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
-	defer cancel()
 	apiClient, prepErr := v.prepare(ctx, options.CustomHeaders)
 	if prepErr != nil {
 		return nil, prepErr

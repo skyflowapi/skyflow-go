@@ -20,14 +20,12 @@ type Skyflow struct {
 	credentials        *vaultutils.Credentials
 	logLevel           logger.LogLevel
 	customHeaders      map[vaultutils.CustomHeaderKey]string
-	httpConfig         vaultutils.HttpConfig
 	// mu guards the maps and client-level settings above, so a client can be shared by
 	// goroutines that call vaults while others add, update or remove configs.
 	mu sync.RWMutex
 	// updateMu makes updates reach the controllers in the order they changed the client.
 	// An update changes the client under mu, then releases mu before it passes the change to
-	// the controllers: a controller can be busy with a token request for up to a call's
-	// timeout, and other goroutines must still be able to use the client meanwhile.
+	// the controllers: a controller can be busy with a token request, and other goroutines must still be able to use the client meanwhile.
 	updateMu sync.Mutex
 }
 
@@ -141,19 +139,6 @@ func WithLogLevel(logLevel logger.LogLevel) Option {
 	}
 }
 
-// WithHttpConfig sets client-level timeouts for vault, Detect and connection calls. Returns
-// an error if a timeout is negative. See HttpConfig for what each one bounds.
-func WithHttpConfig(httpConfig vaultutils.HttpConfig) Option {
-	return func(s *Skyflow) *error.SkyflowError {
-		if err := validation.ValidateHttpConfig(httpConfig); err != nil {
-			return err
-		}
-		s.httpConfig = httpConfig
-		s.syncDetect()
-		return nil
-	}
-}
-
 // WithCustomHeaders sets custom headers sent with every request from this client.
 func WithCustomHeaders(headers map[vaultutils.CustomHeaderKey]string) Option {
 	return func(s *Skyflow) *error.SkyflowError {
@@ -185,7 +170,6 @@ func (s *Skyflow) Vault(vaultID ...string) (*vaultService, *error.SkyflowError) 
 			Loglevel:      &s.logLevel,
 			CommonCreds:   s.credentials,
 			CustomHeaders: s.customHeaders,
-			HttpConfig:    s.httpConfig,
 		}
 	}
 	return vaultService, nil
@@ -207,7 +191,6 @@ func (s *Skyflow) Connection(connectionId ...string) (*connectionService, *error
 			Config:      &controllerConfig,
 			Loglevel:    &s.logLevel,
 			CommonCreds: s.credentials,
-			HttpConfig:  s.httpConfig,
 		}
 	}
 	return connectionService, nil

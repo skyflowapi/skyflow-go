@@ -2,7 +2,6 @@ package common
 
 import (
 	"os"
-	"time"
 
 	cfg "github.com/skyflowapi/skyflow-go/common/config"
 	sa "github.com/skyflowapi/skyflow-go/common/serviceaccount"
@@ -48,8 +47,7 @@ type SignedDataTokensOptions struct {
 }
 
 // VaultConfig identifies a vault and how to reach and authenticate to it. It has no timeout or
-// retry settings: calls use the client's HttpConfig, set with client.WithHttpConfig, else the
-// SDK's defaults.
+// retry settings: calls use the SDK's defaults.
 type VaultConfig struct {
 	VaultId   string
 	ClusterId string
@@ -60,23 +58,6 @@ type VaultConfig struct {
 	BaseVaultURL string
 	Env          Env
 	Credentials  Credentials
-}
-
-// HttpConfig holds client-level call timeouts, set with client.WithHttpConfig. A zero value
-// means "not set". With none set, a vault or connection call whose context has no deadline
-// fails after 60 seconds.
-type HttpConfig struct {
-	// Timeout bounds a whole vault or connection call whose context has no deadline,
-	// bearer token included, instead of the 60 second default. A deadline on the call's context is used instead,
-	// whether shorter or longer. A Detect call is bounded by Timeout, retries included.
-	Timeout time.Duration
-	// ConnectTimeout bounds opening a connection, per attempt.
-	ConnectTimeout time.Duration
-	// ReadTimeout bounds the wait for the server to start responding once the request is
-	// sent, per attempt.
-	ReadTimeout time.Duration
-	// WriteTimeout bounds each write of the request to the connection, per attempt.
-	WriteTimeout time.Duration
 }
 
 type Credentials = cfg.Credentials

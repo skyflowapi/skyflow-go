@@ -64,7 +64,6 @@ The Skyflow Go SDK is designed to help with integrating Skyflow into a go backen
   - [Connection management](#connection-management)
   - [Credential management](#credential-management)
   - [Log level management](#log-level-management)
-  - [Timeouts](#timeouts)
 - [Authentication & authorization](#authentication--authorization)
   - [Types of credentials](#types-of-credentials)
   - [Generate bearer tokens for authentication & authorization](#generate-bearer-tokens-for-authentication--authorization)
@@ -2420,6 +2419,10 @@ After the Skyflow client is initialized, you can add, update, retrieve, and remo
 
 A client, and the vault, connection and Detect services it returns, can be used from several goroutines at once, also while configurations or credentials are being updated.
 
+A call that fails without a response returns a `SkyflowError` whose cause you can check with `errors.Is`, for example `errors.Is(err, context.DeadlineExceeded)` when the call's context reached its deadline. The vault may still have applied such a call, for example an insert.
+
+Vault and connection calls follow a redirect only to an `https` URL on the same host. Any other redirect is returned as the response, so your credentials and data are never sent to another host or over plain `http`.
+
 ### Vault management
 
 | Method | Description |
@@ -2504,45 +2507,6 @@ skyflowClient.UpdateLogLevel(logger.INFO)
 level := skyflowClient.GetLoglevel()
 fmt.Println("Current log level:", *level)
 ```
-
-### Timeouts
-
-By default, a vault call whose context has no deadline fails if it hasn't finished after 60 seconds, and so does a connection call. The time includes getting a bearer token. To give a vault call more time, or less, you can pass a context with a deadline, for example from `context.WithTimeout`: the call then uses that deadline instead.
-
-A call that fails without a response, for example because it timed out, returns a `SkyflowError` whose cause you can check with `errors.Is`, for example `errors.Is(err, context.DeadlineExceeded)`. A vault call that timed out may still have been applied, such as an insert.
-
-To change the timeouts for the whole client, use `client.WithHttpConfig`. Every field is optional, and a field left at zero keeps its default.
-
-| Field | Bounds |
-|-------|--------|
-| `Timeout` | A whole vault or connection call whose context has no deadline, instead of the 60 second default. A Detect call, retries included. |
-| `ConnectTimeout` | Opening a connection, per attempt. No default. |
-| `ReadTimeout` | The wait for the server to start responding once the request is sent, per attempt. No default. |
-| `WriteTimeout` | Each write of the request to the connection, per attempt. No default. |
-
-```go
-import (
-  "time"
-
-  "github.com/skyflowapi/skyflow-go/v2/client"
-  "github.com/skyflowapi/skyflow-go/v2/utils/common"
-)
-
-skyflowClient, err := client.NewSkyflow(
-  client.WithVaults(common.VaultConfig{
-    VaultId:   "<VAULT_ID>",
-    ClusterId: "<CLUSTER_ID>",
-    Env:       common.PROD,
-  }),
-  client.WithCredentials(common.Credentials{ApiKey: "<API_KEY>"}),
-  client.WithHttpConfig(common.HttpConfig{
-    Timeout:        2 * time.Minute,
-    ConnectTimeout: 5 * time.Second,
-  }),
-)
-```
-
-A negative timeout is rejected with a `SkyflowError`. Vault and connection calls are sent with `http.DefaultClient`, so the settings your application gives it still apply. When you set `ConnectTimeout`, `ReadTimeout` or `WriteTimeout`, they are sent with the SDK's own client instead, which uses the proxy and TLS settings of `http.DefaultTransport`. Vault and connection calls are not retried. They follow a redirect only to an `https` URL on the same host: any other redirect is returned as the response, so your credentials and data are never sent to another host or over plain `http`.
 
 ---
 

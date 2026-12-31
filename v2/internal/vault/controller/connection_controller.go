@@ -37,8 +37,6 @@ type ConnectionController struct {
 	Loglevel    *logger.LogLevel
 	Token       string
 	ApiKey      string
-	// HttpConfig holds the client-level timeouts.
-	HttpConfig common.HttpConfig
 	// mu guards the token, the credentials and the config: concurrent calls share the
 	// controller, and the client updates it in place.
 	mu authLock
@@ -158,8 +156,6 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 	if er != nil {
 		return nil, er
 	}
-	ctx, cancel := helpers.WithCallTimeout(ctx, v.HttpConfig)
-	defer cancel()
 	authorization, connectionUrl, err := v.prepare(ctx)
 	if err != nil {
 		return nil, err
@@ -193,7 +189,7 @@ func (v *ConnectionController) Invoke(ctx context.Context, request common.Invoke
 	setHeaders(requestBody, authorization, request)
 
 	// Step 6: Send Request
-	res, requestId, invokeErr := sendRequest(helpers.NewCallClient(v.HttpConfig), requestBody)
+	res, requestId, invokeErr := sendRequest(requestBody)
 	if invokeErr != nil {
 		logger.Error(logs.INVOKE_CONNECTION_REQUEST_REJECTED)
 		return nil, connectionCallError(helpers.WithoutURL(invokeErr))
@@ -585,11 +581,8 @@ func setHeaders(request *http.Request, authorization string, invokeRequest commo
 		request.Header.Set(key, value)
 	}
 }
-
-// sendRequest sends a connection request, bounded by the client's Timeout, else the SDK's
-// default.
-func sendRequest(client helpers.CallClient, request *http.Request) (*http.Response, string, error) {
-	response, err := client.Do(request)
+func sendRequest(request *http.Request) (*http.Response, string, error) {
+	response, err := helpers.CallClient{}.Do(request)
 	requestId := ""
 	if response != nil {
 		requestId = response.Header.Get(constants.RESPONSE_HEADER_REQUEST_ID)

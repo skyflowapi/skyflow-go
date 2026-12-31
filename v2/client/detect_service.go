@@ -84,7 +84,7 @@ func (d *detectService) CheckGuardrails(ctx context.Context, request common.Chec
 
 // detectSettings are the client-level settings every vault's Detect calls fall back to.
 func (s *Skyflow) detectSettings() vaultclient.ClientSettings {
-	return vaultclient.ClientSettings{Credentials: s.credentials, Headers: s.customHeaders, HttpConfig: helpers.CommonHttpConfig(s.httpConfig)}
+	return vaultclient.ClientSettings{Credentials: s.credentials, Headers: s.customHeaders}
 }
 
 // syncDetect pushes client-level settings to every vault. A change of client credentials

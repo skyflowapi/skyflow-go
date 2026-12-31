@@ -14,53 +14,11 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	cfg "github.com/skyflowapi/skyflow-go/common/config"
 	"github.com/skyflowapi/skyflow-go/v2/internal/vault/controller"
 	"github.com/skyflowapi/skyflow-go/v2/utils/common"
 	skyflowError "github.com/skyflowapi/skyflow-go/v2/utils/error"
 	"github.com/skyflowapi/skyflow-go/v2/utils/logger"
 )
-
-var _ = Describe("Client timeouts", func() {
-	httpConfig := common.HttpConfig{Timeout: 5 * time.Second, ConnectTimeout: time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 3 * time.Second}
-
-	It("rejects a negative timeout", func() {
-		client, err := NewSkyflow(WithHttpConfig(common.HttpConfig{ReadTimeout: -time.Second}))
-		Expect(client).To(BeNil())
-		Expect(err).ToNot(BeNil())
-		Expect(err.GetMessage()).To(ContainSubstring("must not be negative"))
-	})
-
-	It("passes the client's timeouts to vault, connection and Detect calls, in either option order", func() {
-		for _, options := range [][]Option{
-			{WithVaults(common.VaultConfig{VaultId: "v1", ClusterId: "c1"}), WithConnections(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: "https://conn.example.com"}), WithCredentials(common.Credentials{Token: "token"}), WithHttpConfig(httpConfig)},
-			{WithHttpConfig(httpConfig), WithVaults(common.VaultConfig{VaultId: "v1", ClusterId: "c1"}), WithConnections(common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: "https://conn.example.com"}), WithCredentials(common.Credentials{Token: "token"})},
-		} {
-			client, err := NewSkyflow(options...)
-			Expect(err).To(BeNil())
-			vault, err := client.Vault("v1")
-			Expect(err).To(BeNil())
-			Expect(vault.controller.HttpConfig).To(Equal(httpConfig))
-			connection, err := client.Connection("conn")
-			Expect(err).To(BeNil())
-			Expect(connection.controller.HttpConfig).To(Equal(httpConfig))
-			detect, err := client.Detect("v1")
-			Expect(err).To(BeNil())
-			Expect(detect.base.ClientSettings().HttpConfig).To(Equal(cfg.HttpConfig{Timeout: 5 * time.Second, ConnectTimeout: time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 3 * time.Second}))
-		}
-	})
-
-	It("leaves every timeout unset without WithHttpConfig", func() {
-		client, err := NewSkyflow(WithVaults(common.VaultConfig{VaultId: "v1", ClusterId: "c1"}), WithCredentials(common.Credentials{Token: "token"}))
-		Expect(err).To(BeNil())
-		vault, err := client.Vault("v1")
-		Expect(err).To(BeNil())
-		Expect(vault.controller.HttpConfig).To(Equal(common.HttpConfig{}))
-		detect, err := client.Detect("v1")
-		Expect(err).To(BeNil())
-		Expect(detect.base.ClientSettings().HttpConfig).To(Equal(cfg.HttpConfig{}))
-	})
-})
 
 var _ = Describe("Client shared by goroutines", func() {
 	It("serves vaults and connections while configs are added, updated and removed", func() {
