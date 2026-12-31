@@ -64,11 +64,11 @@ var _ = Describe("URL, metadata and shared services", func() {
 	})
 
 	It("names the SDK as Skyflow FlowVault Go SDK with the version without its v", func() {
-		Expect(fvconsts.SDK_PREFIX).To(Equal("Skyflow FlowVault Go SDK 1.0.0"))
-		Expect(fvconsts.SDK_LOG_PREFIX).To(Equal("[Skyflow FlowVault Go SDK 1.0.0] "))
+		Expect(fvconsts.SDK_PREFIX).To(Equal("Skyflow FlowVault Go SDK 1.0.1"))
+		Expect(fvconsts.SDK_LOG_PREFIX).To(Equal("[Skyflow FlowVault Go SDK 1.0.1] "))
 		var metadata map[string]string
 		Expect(json.Unmarshal([]byte(CreateSDKMetadata()), &metadata)).To(Succeed())
-		Expect(metadata["sdk_name_version"]).To(Equal("skyflow-flowvault-go@1.0.0"))
+		Expect(metadata["sdk_name_version"]).To(Equal("skyflow-flowvault-go@1.0.1"))
 	})
 })
 

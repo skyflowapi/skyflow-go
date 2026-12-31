@@ -1573,7 +1573,7 @@ if err != nil {
 |---|---|---|
 | `GetHttpCode()` | `string` | HTTP status code, for example `"400"`, `"404"`, `"500"`. `"499"` when the call's context was cancelled or its deadline passed. `"0"` (with an empty `GetHttpStatusCode()`) when no usable HTTP response came back: a network failure, the call ran past its `Timeout`, or the response body couldn't be read. Also `"0"` when there was no HTTP exchange at all, for example when Detect couldn't write an output file. |
 | `GetHttpCodeInt()` | `int` | `GetHttpCode()` as a number; `0` when there is no HTTP code. |
-| `GetMessage()` | `string` | Human-readable description of the error, as it is. For example `"Skyflow FlowVault Go SDK 1.0.0 Validation error. 'query' can't be empty. Specify a query"`. |
+| `GetMessage()` | `string` | Human-readable description of the error, as it is. For example `"Skyflow FlowVault Go SDK 1.0.1 Validation error. 'query' can't be empty. Specify a query"`. |
 | `GetGrpcCode()` | `string` | gRPC status code from the server. |
 | `GetGrpcCodeInt()` | `int` | `GetGrpcCode()` as a number; `0` when the server sent none. |
 | `GetHttpStatusCode()` | `string` | HTTP status text from the server. |
