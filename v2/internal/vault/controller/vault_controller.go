@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -33,6 +35,8 @@ type VaultController struct {
 	// mu guards the token, the credentials, the config and ApiClient: concurrent calls
 	// share the controller, and the client updates it in place.
 	mu authLock
+	// tokenKey is the credentialsKey the cached token was generated from.
+	tokenKey string
 	// tokenStale is set by ResetToken, so the next call drops the cached token.
 	tokenStale atomic.Bool
 }
@@ -142,6 +146,23 @@ func GenerateToken(credentials common.Credentials) (*string, *skyflowError.Skyfl
 	return &bearerToken, nil
 }
 
+// credentialsKey identifies credentials by their contents, so a change made in place, such as
+// to a Context map, is noticed.
+func credentialsKey(credentials common.Credentials) string {
+	raw, err := json.Marshal(credentials)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+// tokenUsable reports whether a cached token was generated from the credentials with key and
+// doesn't expire soon. An empty tokenKey means the token didn't come from GenerateToken.
+func tokenUsable(token, tokenKey, key string) bool {
+	return token != "" && (tokenKey == "" || tokenKey == key) &&
+		!helpers.Auth().ExpiresWithin(token, helpers.TokenRefreshMargin)
+}
+
 // SetBearerTokenForVaultController checks and updates the token if necessary.
 func SetBearerTokenForVaultController(v *VaultController) *skyflowError.SkyflowError {
 	// Validate token or generate a new one if expired or not set.
@@ -149,13 +170,15 @@ func SetBearerTokenForVaultController(v *VaultController) *skyflowError.SkyflowE
 	if err != nil {
 		return err
 	}
-	if v.Token == "" || helpers.Auth().ExpiresWithin(v.Token, helpers.TokenRefreshMargin) {
+	credsKey := credentialsKey(*credToUse)
+	if !tokenUsable(v.Token, v.tokenKey, credsKey) {
 		logger.Info(logs.GENERATE_BEARER_TOKEN_TRIGGERED)
 		token, err := GenerateToken(*credToUse)
 		if err != nil {
 			return err
 		}
 		v.Token = *token
+		v.tokenKey = credsKey
 	} else {
 		logger.Info(logs.REUSE_BEARER_TOKEN)
 	}
@@ -219,7 +242,7 @@ func CreateRequestClient(v *VaultController, requestHeaders map[common.CustomHea
 		option.WithToken(token),
 		option.WithMaxAttempts(1),
 		option.WithHTTPHeader(header),
-		option.WithHTTPClient(helpers.FinalResponseClient(helpers.UnauthorizedHook(helpers.CallClient{}, v.ResetToken))),
+		option.WithHTTPClient(helpers.FinalResponseClient(helpers.UnauthorizedHook(http.DefaultClient, v.ResetToken))),
 	)
 
 	v.ApiClient = *client

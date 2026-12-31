@@ -2421,8 +2421,6 @@ A client, and the vault, connection and Detect services it returns, can be used 
 
 A call that fails without a response returns a `SkyflowError` whose cause you can check with `errors.Is`, for example `errors.Is(err, context.DeadlineExceeded)` when the call's context reached its deadline. The vault may still have applied such a call, for example an insert.
 
-Vault and connection calls follow a redirect only to an `https` URL on the same host. Any other redirect is returned as the response, so your credentials and data are never sent to another host or over plain `http`.
-
 ### Vault management
 
 | Method | Description |

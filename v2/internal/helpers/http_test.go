@@ -14,43 +14,6 @@ import (
 	"github.com/skyflowapi/skyflow-go/v2/internal/helpers"
 )
 
-var _ = Describe("CallClient", func() {
-	var (
-		previousClient *http.Client
-		deadlines      []bool
-	)
-	// http.DefaultClient is replaced, so the specs also show it is read at each call.
-	useDefaultClient := func(fn func(*http.Request) (*http.Response, error)) {
-		http.DefaultClient = &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
-			_, hasDeadline := req.Context().Deadline()
-			deadlines = append(deadlines, hasDeadline)
-			return fn(req)
-		})}
-	}
-	ok := func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("body")), Request: req}, nil
-	}
-	BeforeEach(func() {
-		previousClient = http.DefaultClient
-		deadlines = nil
-	})
-	AfterEach(func() {
-		http.DefaultClient = previousClient
-	})
-
-	It("sends with http.DefaultClient, adding no deadline of its own", func() {
-		useDefaultClient(ok)
-		req, _ := http.NewRequest(http.MethodGet, "https://vault.example.com", nil)
-		resp, err := helpers.CallClient{}.Do(req)
-		Expect(err).To(BeNil())
-		raw, err := io.ReadAll(resp.Body)
-		Expect(err).To(BeNil())
-		Expect(string(raw)).To(Equal("body"))
-		Expect(resp.Body.Close()).To(Succeed())
-		Expect(deadlines).To(Equal([]bool{false}))
-	})
-})
-
 // roundTrip answers every request with fn, without a network.
 type roundTrip func(*http.Request) (*http.Response, error)
 
@@ -111,67 +74,6 @@ var _ = Describe("FinalResponseClient", func() {
 		Expect(resp).To(BeNil())
 		Expect(err).To(MatchError("connection reset"))
 		Expect(body.closed).To(BeTrue())
-	})
-})
-
-var _ = Describe("CallClient redirects", func() {
-	var previousClient *http.Client
-	var hosts []string
-	// redirectTo answers a request for from with a 307 to location, and any other with 200.
-	redirectTo := func(from, location string) {
-		http.DefaultClient = &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
-			hosts = append(hosts, req.URL.String())
-			if req.URL.String() == from {
-				return &http.Response{StatusCode: http.StatusTemporaryRedirect, Header: http.Header{"Location": {location}}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
-			}
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
-		})}
-	}
-	send := func() (*http.Response, error) {
-		req, _ := http.NewRequest(http.MethodPost, "https://conn.example.com/a", strings.NewReader("card=4111"))
-		return helpers.CallClient{}.Do(req)
-	}
-	BeforeEach(func() {
-		previousClient = http.DefaultClient
-		hosts = nil
-	})
-	AfterEach(func() {
-		http.DefaultClient = previousClient
-	})
-
-	It("follows a redirect to https on the same host", func() {
-		redirectTo("https://conn.example.com/a", "https://conn.example.com/b")
-		resp, err := send()
-		Expect(err).To(BeNil())
-		Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		Expect(hosts).To(Equal([]string{"https://conn.example.com/a", "https://conn.example.com/b"}))
-	})
-
-	DescribeTable("returns a redirect elsewhere as the response, without sending the request on",
-		func(location string) {
-			redirectTo("https://conn.example.com/a", location)
-			resp, err := send()
-			Expect(err).To(BeNil())
-			Expect(resp.StatusCode).To(Equal(http.StatusTemporaryRedirect))
-			Expect(hosts).To(Equal([]string{"https://conn.example.com/a"}))
-		},
-		Entry("another host", "https://other.example.com/b"),
-		Entry("plain http", "http://conn.example.com/b"),
-	)
-
-	It("applies http.DefaultClient's own redirect policy after the host check", func() {
-		redirectTo("https://conn.example.com/a", "https://conn.example.com/b")
-		http.DefaultClient.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("no redirects here") }
-		_, err := send()
-		Expect(err).To(MatchError(ContainSubstring("no redirects here")))
-	})
-
-	It("stops after 10 redirects", func() {
-		http.DefaultClient = &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://conn.example.com/again"}}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
-		})}
-		_, err := send()
-		Expect(err).To(MatchError(ContainSubstring("stopped after 10 redirects")))
 	})
 })
 

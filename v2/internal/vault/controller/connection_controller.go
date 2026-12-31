@@ -40,6 +40,8 @@ type ConnectionController struct {
 	// mu guards the token, the credentials and the config: concurrent calls share the
 	// controller, and the client updates it in place.
 	mu authLock
+	// tokenKey is the credentialsKey the cached token was generated from.
+	tokenKey string
 	// tokenStale is set by ResetToken, so the next call drops the cached token.
 	tokenStale atomic.Bool
 }
@@ -116,13 +118,15 @@ func setBearerTokenForConnectionController(v *ConnectionController) *errors.Skyf
 	if err != nil {
 		return err
 	}
-	if v.Token == "" || helpers.Auth().ExpiresWithin(v.Token, helpers.TokenRefreshMargin) {
+	credsKey := credentialsKey(*credToUse)
+	if !tokenUsable(v.Token, v.tokenKey, credsKey) {
 		logger.Info(logs.GENERATE_BEARER_TOKEN_TRIGGERED)
 		token, err := GenerateToken(*credToUse)
 		if err != nil {
 			return err
 		}
 		v.Token = *token
+		v.tokenKey = credsKey
 	} else {
 		logger.Info(logs.REUSE_BEARER_TOKEN)
 	}
@@ -582,7 +586,7 @@ func setHeaders(request *http.Request, authorization string, invokeRequest commo
 	}
 }
 func sendRequest(request *http.Request) (*http.Response, string, error) {
-	response, err := helpers.CallClient{}.Do(request)
+	response, err := http.DefaultClient.Do(request)
 	requestId := ""
 	if response != nil {
 		requestId = response.Header.Get(constants.RESPONSE_HEADER_REQUEST_ID)

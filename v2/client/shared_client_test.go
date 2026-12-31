@@ -2,11 +2,17 @@ package client
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -125,6 +131,88 @@ var _ = Describe("Calls through a held service while the client is updated", fun
 		http.DefaultTransport = defaultTransport
 		server.Close()
 	})
+
+	// The token endpoint returns a token naming the ctx and scope it was asked for, and the
+	// API records which token each call sent.
+	DescribeTable("gets a new token when the credentials' context or roles are changed in place",
+		func(level string) {
+			key, keyErr := rsa.GenerateKey(rand.Reader, 2048)
+			Expect(keyErr).To(BeNil())
+			pkcs8, keyErr := x509.MarshalPKCS8PrivateKey(key)
+			Expect(keyErr).To(BeNil())
+			var tokenRequests atomic.Int64
+			var sent atomic.Value
+			api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if !strings.HasSuffix(r.URL.Path, "/token") {
+					sent.Store(r.Header.Get("Authorization") + r.Header.Get("x-skyflow-authorization"))
+					_, _ = w.Write([]byte(`{"records":[]}`))
+					return
+				}
+				tokenRequests.Add(1)
+				var body map[string]string
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				claims, _ := base64.RawURLEncoding.DecodeString(strings.Split(body["assertion"], ".")[1])
+				var claim struct{ Ctx map[string]string }
+				_ = json.Unmarshal(claims, &claim)
+				_, _ = fmt.Fprintf(w, `{"accessToken":%q,"tokenType":"Bearer"}`, unexpiredTokenWithSubject(claim.Ctx["user"]+body["scope"]))
+			}))
+			defer api.Close()
+			http.DefaultTransport = api.Client().Transport
+			subject := func() string {
+				payload, _ := base64.RawURLEncoding.DecodeString(strings.Split(sent.Load().(string), ".")[1])
+				var claim struct{ Sub string }
+				_ = json.Unmarshal(payload, &claim)
+				return claim.Sub
+			}
+
+			raw, _ := json.Marshal(map[string]string{
+				"clientID": "c", "keyID": "k", "tokenURI": api.URL + "/token",
+				"privateKey": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})),
+			})
+			user, roles := map[string]interface{}{"user": "alice"}, []string{"role-a"}
+			credentials := common.Credentials{CredentialsString: string(raw), Context: user, Roles: roles}
+			vaultConfig := common.VaultConfig{VaultId: "v1", BaseVaultUrl: api.URL}
+			connectionConfig := common.ConnectionConfig{ConnectionId: "conn", ConnectionUrl: api.URL + "/conn"}
+			options := []Option{}
+			if level == "client" {
+				options = append(options, WithCredentials(credentials))
+			} else {
+				vaultConfig.Credentials, connectionConfig.Credentials = credentials, credentials
+			}
+			client, err := NewSkyflow(append(options, WithVaults(vaultConfig), WithConnections(connectionConfig))...)
+			Expect(err).To(BeNil())
+			call := func() {
+				GinkgoHelper()
+				vault, err := client.Vault("v1")
+				Expect(err).To(BeNil())
+				_, err = vault.Query(context.Background(), common.QueryRequest{Query: "select * from t"}, common.QueryOptions{})
+				Expect(err).To(BeNil())
+				vaultSubject := subject()
+				connection, err := client.Connection("conn")
+				Expect(err).To(BeNil())
+				_, err = connection.Invoke(context.Background(), common.InvokeConnectionRequest{Method: common.POST, Body: map[string]interface{}{"a": "b"}})
+				Expect(err).To(BeNil())
+				Expect(vaultSubject).To(Equal(subject()))
+			}
+
+			call()
+			Expect(subject()).To(Equal("alice role:role-a"))
+			call()
+			Expect(tokenRequests.Load()).To(Equal(int64(2)), "unchanged credentials reuse the tokens")
+
+			user["user"] = "bob"
+			call()
+			Expect(subject()).To(Equal("bob role:role-a"))
+
+			roles[0] = "role-b"
+			call()
+			Expect(subject()).To(Equal("bob role:role-b"))
+			Expect(tokenRequests.Load()).To(Equal(int64(6)))
+		},
+		Entry("client credentials", "client"),
+		Entry("vault and connection credentials", "config"),
+	)
 
 	It("keeps each call on one consistent config", func() {
 		credentials := common.Credentials{Token: unexpiredToken()}
